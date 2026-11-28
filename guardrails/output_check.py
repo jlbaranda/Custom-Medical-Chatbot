@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass, field
 
 from .generation import split_sentences
+from .citation_format import normalize_citation_marks
 from .source_alignment import (comparison_citation_error,
                                comparison_clause_support_error)
 from .normalize import content_tokens
@@ -68,6 +69,8 @@ def check_output(answer: str, passages: list[Passage], config: dict, action: str
     block_doses = action in config["output"]["block_doses_in"]
     min_support = config["output"]["min_support"]
     require_citations = config["output"].get("require_citations", True)
+
+    answer = normalize_citation_marks(answer)
 
     # Validate per line so each markdown bullet needs its OWN citation.
     # Do not accept an uncited heading as a free pass for medical claims.

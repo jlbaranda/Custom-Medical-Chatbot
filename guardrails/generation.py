@@ -7,6 +7,7 @@ import urllib.request
 from typing import Protocol
 
 from .normalize import content_tokens, normalize
+from .citation_format import citation_format_guide
 from .comparison import detect_comparison
 from .source_alignment import comparison_source_guide
 from .types import Passage
@@ -186,6 +187,7 @@ class OllamaGenerator:
                     "role": "system",
                     "content": (
                             SYSTEM_PROMPT
+                            + citation_format_guide()
                             + (comparison_source_guide(passages, comparison_topics)
                                if comparison_topics is not None else "")
                             + "\n\nSources:\n"
