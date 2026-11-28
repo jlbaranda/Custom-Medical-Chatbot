@@ -16,6 +16,7 @@ import urllib.request
 
 from .generation import SYSTEM_PROMPT, format_sources
 from .citation_format import citation_format_guide
+from .structured_claims import STRICT_MODELS, structured_prompt, structured_response_format, render_model_claims
 from .types import Passage
 
 GROQ_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
@@ -67,6 +68,8 @@ class GroqGenerator:
         if timeout <= 0:
             raise ValueError("Groq timeout must be positive")
         self.model = model
+        if model not in STRICT_MODELS:
+            raise ValueError("Groq strict structured output is not supported by this model. Use openai/gpt-oss-20b or openai/gpt-oss-120b.")
         self.timeout = timeout
         self.name = f"groq:{model}"
 
@@ -75,6 +78,7 @@ class GroqGenerator:
             SYSTEM_PROMPT
             + _comparison_guide(question, passages)
             + citation_format_guide()
+            + structured_prompt()
             + "\n\nSources:\n"
             + format_sources(passages)
         )
@@ -87,6 +91,7 @@ class GroqGenerator:
             "temperature": 0.2,
             "stream": False,
             "max_completion_tokens": _completion_limit(),
+            "response_format": structured_response_format(),
         }
         if self.model in ("openai/gpt-oss-20b", "openai/gpt-oss-120b"):
             body["reasoning_effort"] = "low"
@@ -137,4 +142,6 @@ class GroqGenerator:
             )
         if not isinstance(answer, str) or not answer.strip():
             raise RuntimeError("Groq returned no final answer text.")
-        return answer.strip()
+        # Every citation is supplied explicitly by the model as an integer.
+        # Step 4 validates the resulting sentence against the cited source.
+        return render_model_claims(answer, passages)

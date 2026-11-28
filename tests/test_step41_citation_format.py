@@ -137,7 +137,7 @@ def test_cloud_payload_adds_format_instructions_without_network(monkeypatch):
         def __exit__(self, *args):
             return False
         def read(self):
-            return json.dumps({"choices": [{"message": {"content": "Asthma can cause coughing and wheezing. [1]"},
+            return json.dumps({"choices": [{"message": {"content": json.dumps({"claims": [{"text": "Asthma can cause coughing and wheezing.", "citations": [1]}]})},
                                              "finish_reason": "stop"}]}).encode()
 
     def fake_open(request, timeout=None):
