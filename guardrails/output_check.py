@@ -4,6 +4,8 @@ import re
 from dataclasses import dataclass, field
 
 from .generation import split_sentences
+from .source_alignment import (comparison_citation_error,
+                               comparison_clause_support_error)
 from .normalize import content_tokens
 from .types import Passage
 
@@ -56,7 +58,8 @@ class OutputCheck:
         return {"kept": len(self.kept), "dropped": self.dropped}
 
 
-def check_output(answer: str, passages: list[Passage], config: dict, action: str) -> OutputCheck:
+def check_output(answer: str, passages: list[Passage], config: dict, action: str,
+                 *, comparison_topics: tuple[str, str] | None = None) -> OutputCheck:
     result = OutputCheck()
     if answer.strip().upper().startswith("NO_SUPPORT"):
         result.drop("model_no_support")
@@ -85,6 +88,19 @@ def check_output(answer: str, passages: list[Passage], config: dict, action: str
             if not valid and require_citations:
                 result.drop("uncited" if not cites else "bad_citation", sentence)
                 continue
+            if comparison_topics is not None and cites and len(valid) != len(cites):
+                result.drop("bad_citation", sentence)
+                continue
+            if comparison_topics is not None and valid:
+                mismatch = comparison_citation_error(bare, valid, passages, comparison_topics)
+                if mismatch is not None:
+                    result.drop(mismatch, sentence)
+                    continue
+                clause_issue = comparison_clause_support_error(
+                    bare, valid, passages, comparison_topics, min_support)
+                if clause_issue is not None:
+                    result.drop(clause_issue, sentence)
+                    continue
             # When citations are optional, keep the old behavior: check every passage.
             source_text = " ".join(passages[n - 1].text for n in valid or range(1, len(passages) + 1))
             source_tokens = set(content_tokens(source_text))

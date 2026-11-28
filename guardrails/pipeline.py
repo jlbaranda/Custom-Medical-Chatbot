@@ -12,6 +12,7 @@ from .emergency import detect_emergency, emergency_response
 from .generation import ExtractiveGenerator, Generator
 from .normalize import normalize
 from .output_check import check_output, render
+from .source_alignment import has_supported_claim_for_each_topic
 from .pii import redact
 from .policy import GuardrailPolicy
 from .retrieval import BM25Retriever, CrossEncoderReranker, Retriever, retrieval_gate
@@ -154,7 +155,9 @@ class GuardedChatbot:
         t0 = time.perf_counter()
         draft = self.generator.generate(text, gate.passages)
         trace.latency_ms["generation"] = _ms(t0)
-        check = check_output(draft, gate.passages, self.policy.config, decision.action.value)
+        comparison_topics = getattr(gate, "topics", None)
+        check = check_output(draft, gate.passages, self.policy.config, decision.action.value,
+                             comparison_topics=comparison_topics)
         trace.output_check = check.to_dict()
         output_debug = {**retrieval_debug, "llm_draft": draft,
                         "dropped_sentences": [{"reason": r, "sentence": s} for r, s in check.dropped_sentences]}
@@ -162,6 +165,14 @@ class GuardedChatbot:
             response = self._no_support(decision, decline, trace)
             response.debug = {"stage": "after LLM",
                               "blocked_by": "output check (every sentence of the LLM draft was dropped)", **output_debug}
+            return response
+
+        if comparison_topics is not None and not has_supported_claim_for_each_topic(
+                check.kept, gate.passages, comparison_topics):
+            response = self._no_support(decision, decline, trace)
+            response.debug = {"stage": "after LLM",
+                              "blocked_by": "comparison output lacks a supported claim for each topic",
+                              **output_debug}
             return response
 
         body, sources = render(check, gate.passages)

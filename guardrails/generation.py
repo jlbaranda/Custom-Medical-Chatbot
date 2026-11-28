@@ -7,6 +7,8 @@ import urllib.request
 from typing import Protocol
 
 from .normalize import content_tokens, normalize
+from .comparison import detect_comparison
+from .source_alignment import comparison_source_guide
 from .types import Passage
 
 
@@ -165,6 +167,7 @@ class OllamaGenerator:
             question: str,
             passages: list[Passage],
     ) -> str:
+        comparison_topics = detect_comparison(question)
         body = {
             "model": self.model,
             "stream": False,
@@ -183,6 +186,8 @@ class OllamaGenerator:
                     "role": "system",
                     "content": (
                             SYSTEM_PROMPT
+                            + (comparison_source_guide(passages, comparison_topics)
+                               if comparison_topics is not None else "")
                             + "\n\nSources:\n"
                             + format_sources(passages)
                     ),
