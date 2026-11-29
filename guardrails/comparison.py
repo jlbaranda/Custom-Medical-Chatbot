@@ -37,16 +37,8 @@ def detect_comparison(question: str) -> tuple[str, str] | None:
     """Recognize an explicit comparison between exactly two known topics."""
     if not _COMPARISON.search(question):
         return None
-    positions: list[tuple[int, str]] = []
-    for topic, aliases in TOPIC_ALIASES.items():
-        starts = [m.start() for alias in aliases
-                  for m in re.finditer(r"\b" + re.escape(alias) + r"\b", question, re.I)]
-        if starts:
-            positions.append((min(starts), topic))
-    if len(positions) != 2:
-        return None
-    positions.sort()
-    return positions[0][1], positions[1][1]
+    from .topic_catalog import find_named_topics
+    return find_named_topics(question, TOPIC_ALIASES)
 
 
 def _topic_question(topic: str, original_question: str) -> str:
@@ -63,8 +55,9 @@ def _topic_question(topic: str, original_question: str) -> str:
 
 
 def _title_mentions_topic(title: str, topic: str) -> bool:
+    from .topic_catalog import topic_aliases
     return any(re.search(r"\b" + re.escape(alias) + r"\b", title, re.I)
-               for alias in TOPIC_ALIASES[topic])
+               for alias in topic_aliases(topic, TOPIC_ALIASES))
 
 
 @dataclass
@@ -112,11 +105,25 @@ def comparison_retrieval_gate(retriever, original_question: str,
     counts: dict[str, int] = {}
     failures = []
 
-    for topic in topics:
-        # The original question is kept for generation. The simple subquestion
-        # is only used to retrieve independently relevant evidence.
-        question = _topic_question(topic, original_question)
-        gate = retrieval_gate(retriever, question, config, redirect=redirect, reranker=reranker)
+    # Search both topics independently, but use shared embedding and MedCPT
+    # batches if BOTH components support them. Fakes and BM25 keep the legacy
+    # path, and every topic still runs through the same relevance gate.
+    questions = [_topic_question(topic, original_question) for topic in topics]
+    if (reranker is not None and callable(getattr(retriever, "search_many", None))
+            and callable(getattr(reranker, "rerank_many", None))):
+        candidates_by_topic = retriever.search_many(questions, cfg["candidates"])
+        if len(candidates_by_topic) != len(questions):
+            raise RuntimeError("Batched retriever returned a mismatched number of topics")
+        ranked_by_topic = reranker.rerank_many(list(zip(questions, candidates_by_topic)))
+        if len(ranked_by_topic) != len(questions):
+            raise RuntimeError("Batched reranker returned a mismatched number of topics")
+        from .retrieval import reranked_passages_gate
+        gates = [reranked_passages_gate(ranked, config, redirect) for ranked in ranked_by_topic]
+    else:
+        gates = [retrieval_gate(retriever, question, config, redirect=redirect, reranker=reranker)
+                 for question in questions]
+
+    for topic, gate in zip(topics, gates):
         scores[topic] = gate.top_score
         topic_passages = []
         for passage in gate.passages:

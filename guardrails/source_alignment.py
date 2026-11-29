@@ -10,6 +10,7 @@ import re
 from typing import Sequence
 
 from .comparison import TOPIC_ALIASES, _title_mentions_topic
+from .topic_catalog import topic_aliases
 from .types import Passage
 from .normalize import content_tokens
 
@@ -25,7 +26,7 @@ def mentioned_topics(text: str, topics: tuple[str, str]) -> set[str]:
     found: set[str] = set()
     for topic in topics:
         if any(re.search(r"\b" + re.escape(alias) + r"\b", text, re.IGNORECASE)
-               for alias in TOPIC_ALIASES[topic]):
+               for alias in topic_aliases(topic, TOPIC_ALIASES)):
             found.add(topic)
     return found
 

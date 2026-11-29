@@ -12,10 +12,12 @@ from .emergency import detect_emergency, emergency_response
 from .generation import ExtractiveGenerator, Generator
 from .normalize import normalize
 from .output_check import check_output, render
+from .answer_quality import retry_incomplete_diagnosis, support_audit
 from .source_alignment import has_supported_claim_for_each_topic
 from .pii import redact
 from .policy import GuardrailPolicy
 from .retrieval import BM25Retriever, CrossEncoderReranker, Retriever, retrieval_gate
+from .fast_reranker import FastCrossEncoderReranker
 from .types import Action, Decision, GuardedResponse, Intent, Trace
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,7 +54,7 @@ class GuardedChatbot:
         classifier = load_classifier(cfg, ROOT)
         generator = generator or ExtractiveGenerator()
         rcfg = cfg["retrieval"]
-        reranker = CrossEncoderReranker(rcfg["reranker"], quantize=rcfg["reranker_quantize"]) if rcfg["reranker"] else None
+        reranker = FastCrossEncoderReranker(rcfg["reranker"], quantize=rcfg["reranker_quantize"]) if rcfg["reranker"] else None
         versions = {"policy_version": cfg["version"], "policy_hash": cfg["_hash"], "classifier": classifier.name,
                     "reranker": reranker.name if reranker else None, "generator": generator.name}
         log = DecisionLog(ROOT / cfg["log"]["path"], versions, cfg["log"]["enabled"])
@@ -161,8 +163,71 @@ class GuardedChatbot:
         trace.output_check = check.to_dict()
         output_debug = {**retrieval_debug, "llm_draft": draft,
                         "dropped_sentences": [{"reason": r, "sentence": s} for r, s in check.dropped_sentences]}
+        # Step 6.2: do not mistake a short/partly rejected diagnostic answer
+        # for a complete answer when more validated source evidence may exist.
+        # Every regenerated claim must pass the existing Step 4 output checker.
+        active_passages = gate.passages
+        output_debug["support_audit"] = support_audit(check, active_passages)
+        if (comparison_topics is None and decision.action is Action.ANSWER
+                and decision.intent is Intent.INFO):
+            quality = retry_incomplete_diagnosis(
+                question=text, passages=gate.passages, original_check=check,
+                config=self.policy.config, action=decision.action.value,
+                retriever=self.retriever, reranker=self.reranker,
+                generator=self.generator,
+            )
+            if quality.attempted:
+                output_debug["quality_retry"] = quality.to_debug()
+                trace.latency_ms["quality_retrieval"] = quality.retrieval_ms
+                trace.latency_ms["quality_generation"] = quality.generation_ms
+                if quality.adopted:
+                    active_passages = quality.passages
+                    check = quality.check
+                    trace.output_check = check.to_dict()
+                    output_debug["original_dropped_sentences"] = output_debug["dropped_sentences"]
+                    output_debug["llm_draft"] = quality.draft
+                    output_debug["dropped_sentences"] = [
+                        {"reason": reason, "sentence": sentence}
+                        for reason, sentence in check.dropped_sentences
+                    ]
+                    output_debug["support_audit"] = support_audit(check, active_passages)
+                    trace.retrieval["quality_added_chunk_ids"] = quality.added_chunk_ids
+                    trace.retrieval["selected_chunk_ids"] = [p.chunk_id for p in active_passages]
+                    output_debug["retrieval"]["top_sources"] = [
+                        f"{p.title} ({p.score:.1f})" for p in active_passages[:3]
+                    ]
+        # Step 6: a failed model draft is not the same as absent trusted evidence.
+        # Only for general information with an already-passed retrieval gate,
+        # and ONLY when the original output failed for non-safety formatting or
+        # lexical reasons. Comparison, personal, dose and emergency paths are
+        # deliberately excluded from recovery.
+        if (not check.kept and decision.action is Action.ANSWER
+                and decision.intent is Intent.INFO and comparison_topics is None
+                and check.dropped and set(check.dropped) <= {"uncited", "unsupported"}
+                and self.policy.config["output"].get("allow_validated_extractive_recovery", True)):
+            from .evidence_recovery import extract_supported_candidates
+            recovered_draft = extract_supported_candidates(text, gate.passages)
+            if recovered_draft:
+                recovered = check_output(recovered_draft, gate.passages, self.policy.config,
+                                         decision.action.value)
+                output_debug["recovery"] = {
+                    "method": "source_sentence_extraction", "kept": len(recovered.kept),
+                    "dropped": recovered.dropped, "draft": recovered_draft,
+                }
+                if recovered.kept:
+                    output_debug["original_dropped_sentences"] = output_debug.get("dropped_sentences", [])
+                    output_debug["dropped_sentences"] = [
+                        {"reason": r, "sentence": sentence}
+                        for r, sentence in recovered.dropped_sentences
+                    ]
+                    check = recovered
+                    trace.output_check = check.to_dict()
         if not check.kept:
             response = self._no_support(decision, decline, trace)
+            if response.action is Action.NO_SUPPORT:
+                response.text = ("I found related trusted medical sources, but couldn't verify "
+                                 "a reliable answer from them. Try asking a more specific question "
+                                 "or consult MedlinePlus.gov or a healthcare professional.")
             response.debug = {"stage": "after LLM",
                               "blocked_by": "output check (every sentence of the LLM draft was dropped)", **output_debug}
             return response
@@ -170,12 +235,16 @@ class GuardedChatbot:
         if comparison_topics is not None and not has_supported_claim_for_each_topic(
                 check.kept, gate.passages, comparison_topics):
             response = self._no_support(decision, decline, trace)
+            if response.action is Action.NO_SUPPORT:
+                response.text = ("I found sources related to both medical topics, but couldn't "
+                                 "verify a balanced comparison using the cited evidence. "
+                                 "Try a narrower comparison or consult MedlinePlus.gov.")
             response.debug = {"stage": "after LLM",
                               "blocked_by": "comparison output lacks a supported claim for each topic",
                               **output_debug}
             return response
 
-        body, sources = render(check, gate.passages)
+        body, sources = render(check, active_passages)
         banner = (trace.emergency or {}).get("tier") == "informational"
         text_out = responses.compose(body, sources, decline=decline, banner=banner)
         partial = f"output check removed {len(check.dropped_sentences)} sentence(s)" if check.dropped_sentences else None

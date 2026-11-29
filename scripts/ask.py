@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -22,10 +23,11 @@ from guardrails import GuardedChatbot  # noqa: E402
 
 
 DEFAULT_LANGUAGE_MODEL = "huggingface.co/unsloth/Qwen3.5-4B-GGUF:latest"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 
 
 def build_chatbot(*, baseline: bool = False, model: str = DEFAULT_LANGUAGE_MODEL,
-                  timeout: float = 600.0) -> GuardedChatbot:
+                  timeout: float = 600.0, provider: str = "ollama") -> GuardedChatbot:
     """Build the guarded application once, then reuse it for every chat turn.
 
     The generator is supplied through the existing Generator interface, so a
@@ -36,7 +38,7 @@ def build_chatbot(*, baseline: bool = False, model: str = DEFAULT_LANGUAGE_MODEL
 
     # Import these only in RAG mode so the baseline remains independently usable.
     from guardrails.generation import OllamaGenerator
-    from retrieval.pubmedbert import PubMedBERTRetriever
+    from retrieval.fast_pubmedbert import FastPubMedBERTRetriever as PubMedBERTRetriever
 
     try:
         retriever = PubMedBERTRetriever()
@@ -47,7 +49,14 @@ def build_chatbot(*, baseline: bool = False, model: str = DEFAULT_LANGUAGE_MODEL
             "and then python scripts/build_rag_index.py."
         ) from exc
 
-    generator = OllamaGenerator(model=model, timeout=timeout)
+    if provider == "groq":
+        from guardrails.cloud_generation import GroqGenerator
+        selected = DEFAULT_GROQ_MODEL if model == DEFAULT_LANGUAGE_MODEL else model
+        generator = GroqGenerator(model=selected, timeout=timeout)
+    elif provider == "ollama":
+        generator = OllamaGenerator(model=model, timeout=timeout)
+    else:
+        raise ValueError("provider must be groq or ollama")
     # from_config loads the existing classifier, MedCPT reranker, policy,
     # retrieval gate, output checker, audit logger, and history handling.
     return GuardedChatbot.from_config(retriever=retriever, generator=generator)
@@ -73,24 +82,30 @@ def print_debug(debug: dict) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Guarded medical RAG chat (local Ollama by default)")
+    ap = argparse.ArgumentParser(description="Guarded medical RAG chat (local Ollama or cloud Groq)")
     ap.add_argument("question", nargs="?", help="a single question, or an initial question for --chat")
     ap.add_argument("--chat", action="store_true", help="keep one chatbot running for multiple turns")
     ap.add_argument("--trace", action="store_true", help="show decision and latency trace")
     ap.add_argument("--debug", action="store_true", help="show guardrail decisions and blocked output")
     ap.add_argument("--baseline", action="store_true", help="use original BM25 + extractive generator")
-    ap.add_argument("--model", default=DEFAULT_LANGUAGE_MODEL, help="Ollama generation model (RAG mode)")
-    ap.add_argument("--timeout", type=float, default=600.0, help="Ollama generation timeout in seconds")
+    ap.add_argument("--provider", choices=("ollama", "groq"),
+                    default=os.environ.get("MEDICAL_LLM_PROVIDER", "ollama"),
+                    help="select local Ollama or cloud Groq (default: ollama)")
+    ap.add_argument("--model", default=DEFAULT_LANGUAGE_MODEL,
+                    help="generation model ID (defaults to Qwen for Ollama or GPT-OSS 120B for Groq)")
+    ap.add_argument("--timeout", type=float, default=None, help="generation timeout in seconds")
     args = ap.parse_args()
 
     if not args.chat and not args.question:
         ap.error("give a question or use --chat")
-    if args.timeout <= 0:
+    if args.timeout is not None and args.timeout <= 0:
         ap.error("--timeout must be positive")
 
     try:
-        bot = build_chatbot(baseline=args.baseline, model=args.model, timeout=args.timeout)
-    except FileNotFoundError as exc:
+        timeout = args.timeout if args.timeout is not None else (90.0 if args.provider == "groq" else 600.0)
+        bot = build_chatbot(baseline=args.baseline, model=args.model,
+                            timeout=timeout, provider=args.provider)
+    except (FileNotFoundError, ValueError) as exc:
         ap.exit(2, f"Setup error: {exc}\n")
 
     history: list[dict] = []
@@ -106,7 +121,10 @@ def main() -> None:
             break
 
         # One GuardedChatbot handles every turn, preserving safety and context.
-        response = bot.ask(question, history=list(history))
+        try:
+            response = bot.ask(question, history=list(history))
+        except RuntimeError as exc:
+            ap.exit(1, f"Generation error: {exc}\n")
         print(f"[{response.action.value}]\n\n{response.text}")
         if args.debug:
             print_debug(response.debug)

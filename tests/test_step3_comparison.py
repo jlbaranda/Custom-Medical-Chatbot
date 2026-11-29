@@ -47,7 +47,7 @@ def test_explicit_comparison_recognized_in_either_order():
 def test_independent_question_not_treated_as_comparison():
     assert detect_comparison('What are symptoms of asthma and pneumonia?') is None
     assert detect_comparison('How is asthma diagnosed?') is None
-    assert detect_comparison('Compare asthma and a common cold') is None
+    assert detect_comparison('Compare asthma and a fictional nonmedical device') is None
     assert detect_comparison('Compare asthma, flu and pneumonia') is None
 
 

@@ -12,14 +12,14 @@ from scripts import ask
 
 def test_rag_wires_existing_guardrails(monkeypatch):
     import guardrails.generation as generation
-    import retrieval.pubmedbert as pubmedbert
+    import retrieval.fast_pubmedbert as pubmedbert
 
     retriever = object()
     generator = object()
     make_retriever = Mock(return_value=retriever)
     make_generator = Mock(return_value=generator)
     make_guarded_bot = Mock(return_value=object())
-    monkeypatch.setattr(pubmedbert, "PubMedBERTRetriever", make_retriever)
+    monkeypatch.setattr(pubmedbert, "FastPubMedBERTRetriever", make_retriever)
     monkeypatch.setattr(generation, "OllamaGenerator", make_generator)
     monkeypatch.setattr(ask.GuardedChatbot, "from_config", make_guarded_bot)
 
@@ -42,10 +42,10 @@ def test_baseline_still_uses_existing_defaults(monkeypatch):
 
 
 def test_missing_index_gives_actionable_error(monkeypatch):
-    import retrieval.pubmedbert as pubmedbert
+    import retrieval.fast_pubmedbert as pubmedbert
     monkeypatch.setattr(
         pubmedbert,
-        "PubMedBERTRetriever",
+        "FastPubMedBERTRetriever",
         Mock(side_effect=FileNotFoundError("embeddings.npy")),
     )
     with pytest.raises(FileNotFoundError, match="build_rag_index.py"):

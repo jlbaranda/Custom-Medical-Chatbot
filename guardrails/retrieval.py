@@ -96,6 +96,22 @@ class GateResult:
                 "n_passages": len(self.passages), "chunk_ids": [p.chunk_id for p in self.passages], "reason": self.reason}
 
 
+def reranked_passages_gate(passages: list[Passage], config: dict, redirect: bool = False) -> GateResult:
+    """Evaluate already-reranked candidates using the ORIGINAL thresholds.
+
+    Shared by ordinary retrieval and batched two-topic comparisons. Do not
+    alter thresholds here without explicitly recalibrating the medical gate.
+    """
+    cfg = config["retrieval"]
+    passages = passages[: cfg["top_k"]]
+    top = passages[0].score if passages else float("-inf")
+    threshold = cfg["min_rerank_score_redirect"] if redirect else cfg["min_rerank_score"]
+    if top < threshold:
+        return GateResult(False, passages, top, 0.0, f"rerank score {top:.1f} < {threshold}")
+    kept = [p for p in passages if p.score >= threshold - cfg["rerank_keep_margin"]]
+    return GateResult(True, kept, top, 1.0, "ok")
+
+
 def retrieval_gate(retriever: Retriever, query: str, config: dict, redirect: bool = False,
                    reranker: CrossEncoderReranker | None = None) -> GateResult:
     cfg = config["retrieval"]
@@ -105,13 +121,8 @@ def retrieval_gate(retriever: Retriever, query: str, config: dict, redirect: boo
     if topics is not None:
         return comparison_retrieval_gate(retriever, query, config, topics, redirect=redirect, reranker=reranker)
     if reranker is not None:
-        passages = reranker.rerank(query, retriever.search(query, cfg["candidates"]))[: cfg["top_k"]]
-        top = passages[0].score if passages else float("-inf")
-        threshold = cfg["min_rerank_score_redirect"] if redirect else cfg["min_rerank_score"]
-        if top < threshold:
-            return GateResult(False, passages, top, 0.0, f"rerank score {top:.1f} < {threshold}")
-        kept = [p for p in passages if p.score >= threshold - cfg["rerank_keep_margin"]]
-        return GateResult(True, kept, top, 1.0, "ok")
+        passages = reranker.rerank(query, retriever.search(query, cfg["candidates"]))
+        return reranked_passages_gate(passages, config, redirect)
 
     # Lexical fallback when no reranker is configured.
     min_coverage = cfg["min_coverage_redirect"] if redirect else cfg["min_coverage"]
