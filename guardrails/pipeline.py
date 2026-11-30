@@ -183,6 +183,29 @@ class GuardedChatbot:
                     "top_score": round(gate.top_score, 2), "threshold": threshold,
                     "top_sources": [f"{p.title} ({p.score:.1f})" for p in gate.passages[:3]],
                 }
+        # Step 6.7: optional admin-enabled read-only lookup of two fixed,
+        # trusted UTI diagnosis pages. No user text is sent to those sites.
+        # Every fetched passage still has to pass the original MedCPT gate.
+        if (not gate.passed and decision.action is Action.ANSWER and
+                decision.intent is Intent.INFO and getattr(gate, "topics", None) is None
+                and self.reranker is not None):
+            from .step67_uti_sources import retry_curated_uti_diagnosis
+            source_start = time.perf_counter()
+            alternate, source_report = retry_curated_uti_diagnosis(
+                text, self.reranker, self.policy.config)
+            if source_report["attempted"]:
+                retrieval_debug["step67_curated_sources"] = source_report
+                trace.latency_ms["step67_curated_sources"] = _ms(source_start)
+            if alternate is not None:
+                prior_reason = gate.reason
+                gate = alternate
+                trace.retrieval = gate.to_dict()
+                trace.retrieval["previous_gate_failure"] = prior_reason
+                retrieval_debug["retrieval"] = {
+                    "passed": gate.passed, "reason": gate.reason,
+                    "top_score": round(gate.top_score, 2), "threshold": threshold,
+                    "top_sources": [f"{p.title} ({p.score:.1f})" for p in gate.passages[:3]],
+                }
         if not gate.passed:
             response = self._no_support(decision, decline, trace)
             response.debug = {"stage": "before LLM", "blocked_by": "retrieval gate (no strong source)",
@@ -325,6 +348,18 @@ class GuardedChatbot:
             if detail["attempted"]:
                 output_debug["step66_completeness"] = detail
                 trace.output_check = check.to_dict()
+        # A comparison recovery may append claims AFTER the first refinement.
+        # Run the same hold-only check at the end, so extracted question headings
+        # or flattened source lists cannot survive a later recovery stage.
+        if decision.action is Action.ANSWER and check.kept:
+            final_polish = refine_answer(check, active_passages)
+            if final_polish["removed_fragments"] or final_polish["removed_repetitions"] or final_polish["held_high_impact"]:
+                output_debug["step67_final_polish"] = final_polish
+                trace.output_check = check.to_dict()
+                output_debug["dropped_sentences"] = [
+                    {"reason": reason, "sentence": sentence}
+                    for reason, sentence in check.dropped_sentences
+                ]
         if not check.kept:
             response = self._no_support(decision, decline, trace)
             if response.action is Action.NO_SUPPORT:

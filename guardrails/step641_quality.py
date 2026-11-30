@@ -62,6 +62,13 @@ def complete_sentence(text: str) -> bool:
     sentence = text.strip()
     if len(sentence.split()) < 5 or sentence[-1:] not in {".", "!", "?"}:
         return False
+    # Cited publisher headings are questions, not medical facts. A question
+    # can meet lexical overlap and have a finite verb, so exclude it here.
+    if sentence.endswith('?'):
+        return False
+    # Flattened source bullet headings can become a misleading single "claim".
+    if re.search(r'\b(?:the pain|symptoms?)\s*:\s*[A-Z][a-z]+', sentence, re.I):
+        return False
     if sentence.endswith(("...", "..")) or re.match(r"^(?:e\.g\.|for example|such as)\b", sentence, re.I):
         return False
     return bool(_FINITE_VERB.search(sentence))

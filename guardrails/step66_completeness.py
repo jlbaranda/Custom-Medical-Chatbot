@@ -31,6 +31,10 @@ _RULES = (
      re.compile(r'\b(?:prevent|risk|delay|develop)\w*\b', re.I),
      (('activity', re.compile(r'\b(?:physical activity|active|exercise|walking)\b', re.I)),
       ('food', re.compile(r'\b(?:diet|food|eating|nutrition|meal)\b', re.I)))),
+    ('type2_causes', re.compile(r'\b(?:type\s*2\s*diabetes|diabetes\s*type\s*2)\b', re.I),
+     re.compile(r'\b(?:caus\w*|factors?|contribut\w*|influenc\w*)\b', re.I),
+     (('insulin', re.compile(r'\binsulin\b', re.I)),
+      ('weight', re.compile(r'\b(?:weight|overweight|obes\w*)\b', re.I)))),
     ('osteoporosis_prevention', re.compile(r'\bosteoporosis\b', re.I),
      re.compile(r'\b(?:prevent|risk|bone)\w*\b', re.I),
      (('exercise', re.compile(r'\b(?:physical activity|exercise|weight.bearing|strength\s+training)\b', re.I)),)),
@@ -44,9 +48,16 @@ _PERSONAL = re.compile(r'\b(?:my|mine|i|me|our|myself)\b', re.I)
 _UTI_DEF = re.compile(r'\burinary tract infections?\s*\(UTIs?\)', re.I)
 _UTI_LEAD = re.compile(r'\byou may have an? UTI if you notice\s*:', re.I)
 _UTI_FREQUENCY = re.compile(
-    r'\b(?:a\s+)?(?:strong|frequent|persistent|intense)?\s*'
-    r'(?:urge|need)\s+to\s+urinate(?:\s+(?:more\s+often|frequently))?\b'
+    r'\b(?:an?\s+)?(?:strong|frequent|persistent|intense)?\s*'
+    r'(?:urge|need)\s+to\s+urinate(?:\s+(?:more\s+often|often|frequently))?\b'
     r'|\bfrequent urination\b|\burinat(?:e|ing) more often\b', re.I)
+_UTI_OTHER = (
+    re.compile(r'\bfever,\s*tiredness,\s*or\s*shakiness\b', re.I),
+    re.compile(r'\bpressure\s+in\s+your\s+lower\s+belly\b', re.I),
+    re.compile(r'\bpain\s+in\s+your\s+back\s+or\s+side\s+below\s+the\s+ribs\b', re.I),
+    re.compile(r'\burine\s+that\s+smells\s+bad\s+or\s+looks\s+cloudy\s+or\s+reddish\b', re.I),
+)
+
 
 
 def _rule(question: str):
@@ -66,6 +77,8 @@ def _source_topic(name: str, title: str, sentence: str) -> bool:
         # A generic diabetes page is acceptable ONLY if the extracted sentence
         # itself explicitly says type 2 diabetes, not merely diabetes.
         return bool(re.search(r'\b(?:type\s*2\s*diabetes|diabetes\s*type\s*2)\b', sentence, re.I))
+    if name == 'type2_causes':
+        return bool(re.search(r'\b(?:type\s*2\s*diabetes|diabetes\s*type\s*2)\b', info, re.I))
     if name == 'osteoporosis_prevention':
         return bool(re.search(r'\bosteoporosis\b', info))
     return False
@@ -90,6 +103,18 @@ def _anchored_uti_frequency(passage) -> str | None:
         phrase = 'an ' + phrase
     phrase = phrase[0].lower() + phrase[1:]
     return f'A UTI may involve {phrase}.'.replace('  ', ' ')
+
+
+def _anchored_uti_other(passage) -> str | None:
+    """Resurface a verbatim UTI symptom-list item, never infer a new symptom."""
+    flat = ' '.join(passage.text.split())
+    if not (_UTI_DEF.search(flat) and (lead := _UTI_LEAD.search(flat))):
+        return None
+    block = flat[lead.end():lead.end() + 450]
+    for rule in _UTI_OTHER:
+        if (match := rule.search(block)) is not None:
+            return f'A UTI may involve {match.group(0)[0].lower() + match.group(0)[1:]}.'.replace('  ', ' ')
+    return None
 
 
 def recover_missing_concepts(question: str, check: OutputCheck, passages: list,
@@ -130,8 +155,9 @@ def recover_missing_concepts(question: str, check: OutputCheck, passages: list,
         options = []
         for citation, passage in valid_sources:
             candidates = split_sentences(passage.text.replace('\n', ' '))
-            if name == 'uti_symptoms' and key == 'frequency':
-                anchored = _anchored_uti_frequency(passage)
+            if name == 'uti_symptoms':
+                anchored = (_anchored_uti_frequency(passage) if key == 'frequency'
+                            else _anchored_uti_other(passage) if key == 'other' else None)
                 if anchored is not None:
                     candidates.append(anchored)
             for raw in candidates:
@@ -151,8 +177,8 @@ def recover_missing_concepts(question: str, check: OutputCheck, passages: list,
                 # For a directly copied span, exact source locality follows
                 # from the text; the reconstructed UTI-list bullet still needs
                 # its own local similarity validation.
-                is_anchored = (name == 'uti_symptoms' and key == 'frequency' and
-                               sentence == _anchored_uti_frequency(passage))
+                is_anchored = (name == 'uti_symptoms' and sentence in {
+                    _anchored_uti_frequency(passage), _anchored_uti_other(passage)})
                 if not review_claim(sentence, [passage], min_span_overlap=.58 if is_anchored else .70)['verified']:
                     continue
                 coverage_bonus = 2 * sum(bool(rule.search(sentence)) for _, rule in missing)
@@ -165,9 +191,8 @@ def recover_missing_concepts(question: str, check: OutputCheck, passages: list,
             for label, rule in missing:
                 if rule.search(sentence) and label not in report['filled']:
                     report['filled'].append(label)
-        # One additional UTI symptom statement is enough for useful context;
-        # do not stack near-duplicate symptom-list fragments.
-        if (name == 'uti_symptoms' and all_added) or len(all_added) >= 3:
+        # At most two independently validated additional UTI symptoms.
+        if (name == 'uti_symptoms' and len(all_added) >= 2) or len(all_added) >= 3:
             break
     for sentence, cites in all_added:
         check.kept.append((sentence, cites))
