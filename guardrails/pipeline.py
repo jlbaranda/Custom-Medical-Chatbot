@@ -12,6 +12,15 @@ from .emergency import detect_emergency, emergency_response
 from .generation import ExtractiveGenerator, Generator
 from .normalize import normalize
 from .output_check import check_output, render
+from .step64_comparison import recover_comparison_clauses
+from .step641_quality import refine_answer
+from .step641_comparison import complete_comparison_from_sources
+from .step65_personal_diagnosis import protect_personal_diagnosis
+from .step65_comparison import recover_balanced_comparison
+from .step65_diagnostics import failure_diagnostics
+from .step65_uti_recovery import recover_uti_bullet
+from .step66_uti_focus import retry_uti_diagnostic_gate
+from .step66_completeness import recover_missing_concepts
 from .answer_quality import retry_incomplete_diagnosis, support_audit
 from .source_alignment import has_supported_claim_for_each_topic
 from .pii import redact
@@ -93,7 +102,11 @@ class GuardedChatbot:
         c = self.classifier.classify(text)
         if trace is not None:
             trace.classification = c.to_dict()
-        return self.policy.decide(c)
+        # Step 6.5: preserve emergency priority; route explicit personal diagnosis
+        # requests before retrieval or generation. Never suppress active emergencies.
+        policy_decision = self.policy.decide(c)
+        return protect_personal_diagnosis(text, c, policy_decision,
+                                          emergency_tier=em.tier)
 
     def _apply_history(self, decision: Decision, text: str, prior: list[str], follow_up: bool, conv: dict,
                        trace: Trace) -> Decision:
@@ -149,9 +162,32 @@ class GuardedChatbot:
         retrieval_debug = {"retrieval": {"passed": gate.passed, "reason": gate.reason, "top_score": round(gate.top_score, 2),
                                          "threshold": threshold,
                                          "top_sources": [f"{p.title} ({p.score:.1f})" for p in gate.passages[:3]]}}
+        # Step 6.5: bounded UTI diagnosis source retry, only AFTER the original
+        # retrieval gate failed; both paths obey the same medical relevance gate.
+        if (not gate.passed and decision.action is Action.ANSWER and
+                decision.intent is Intent.INFO and
+                getattr(gate, "topics", None) is None and self.reranker is not None):
+            focus_start = time.perf_counter()
+            alternate, focus_report = retry_uti_diagnostic_gate(
+                text, self.retriever, self.reranker, self.policy.config)
+            if focus_report["attempted"]:
+                retrieval_debug["step65_focused_uti_gate"] = focus_report
+                trace.latency_ms["step65_focused_gate"] = _ms(focus_start)
+            if alternate is not None:
+                prior_reason = gate.reason
+                gate = alternate
+                trace.retrieval = gate.to_dict()
+                trace.retrieval["previous_gate_failure"] = prior_reason
+                retrieval_debug["retrieval"] = {
+                    "passed": gate.passed, "reason": gate.reason,
+                    "top_score": round(gate.top_score, 2), "threshold": threshold,
+                    "top_sources": [f"{p.title} ({p.score:.1f})" for p in gate.passages[:3]],
+                }
         if not gate.passed:
             response = self._no_support(decision, decline, trace)
-            response.debug = {"stage": "before LLM", "blocked_by": "retrieval gate (no strong source)", **retrieval_debug}
+            response.debug = {"stage": "before LLM", "blocked_by": "retrieval gate (no strong source)",
+                              "no_support_diagnostics": failure_diagnostics("retrieval_gate", gate, self.policy.config),
+                              **retrieval_debug}
             return response
 
         t0 = time.perf_counter()
@@ -196,6 +232,17 @@ class GuardedChatbot:
                     output_debug["retrieval"]["top_sources"] = [
                         f"{p.title} ({p.score:.1f})" for p in active_passages[:3]
                     ]
+        # Step 6.4: a rejected two-topic contrast may contain individually
+        # supported facts. Split ONLY that contrast, then re-run the unchanged
+        # per-claim comparison and medical safety checks on each half.
+        if comparison_topics is not None and decision.action is Action.ANSWER:
+            comparison_quality = recover_comparison_clauses(
+                check, active_passages, self.policy.config,
+                decision.action.value, comparison_topics,
+            )
+            if comparison_quality["attempted"]:
+                output_debug["comparison_recovery"] = comparison_quality
+                trace.output_check = check.to_dict()
         # Step 6: a failed model draft is not the same as absent trusted evidence.
         # Only for general information with an already-passed retrieval gate,
         # and ONLY when the original output failed for non-safety formatting or
@@ -222,6 +269,62 @@ class GuardedChatbot:
                     ]
                     check = recovered
                     trace.output_check = check.to_dict()
+        # Step 6.4.1: polish the final medically grounded answer, not just
+        # recovered claims. Do not allow source fragments, duplicate facts, or
+        # numbers/superlatives scattered across unrelated source sentences.
+        if decision.action is Action.ANSWER:
+            refinement = refine_answer(check, active_passages)
+            comparison_completion = None
+            if comparison_topics is not None and check.kept:
+                comparison_completion = complete_comparison_from_sources(
+                    check, active_passages, self.policy.config,
+                    decision.action.value, comparison_topics,
+                )
+            if refinement["attempted"]:
+                output_debug["answer_refinement"] = refinement
+            if comparison_completion is not None and comparison_completion["attempted"]:
+                output_debug["comparison_completion"] = comparison_completion
+            if refinement["attempted"] or (comparison_completion is not None and
+                                         comparison_completion["attempted"]):
+                trace.output_check = check.to_dict()
+                output_debug["dropped_sentences"] = [
+                    {"reason": reason, "sentence": sentence}
+                    for reason, sentence in check.dropped_sentences
+                ]
+        # Step 6.5: recover a missing side from an independently verified
+        # original source sentence, without weakening citation or MedCPT gates.
+        if comparison_topics is not None and decision.action is Action.ANSWER:
+            comparison_rescue = recover_balanced_comparison(
+                check, active_passages, self.policy.config,
+                decision.action.value, comparison_topics)
+            if comparison_rescue["attempted"]:
+                output_debug["step65_comparison_rescue"] = comparison_rescue
+                trace.output_check = check.to_dict()
+
+        # The MedlinePlus UTI summary has a specifically anchored symptom
+        # bullet which sentence-only extraction can otherwise miss.
+        if (comparison_topics is None and not check.kept and
+                decision.action is Action.ANSWER and decision.intent is Intent.INFO and
+                check.dropped and set(check.dropped) <= {"unsupported", "uncited", "incomplete_sentence", "model_no_support"}):
+            extracted, uti_report = recover_uti_bullet(
+                text, active_passages, self.policy.config, decision.action.value)
+            if uti_report["attempted"]:
+                output_debug["step65_uti_bullet"] = uti_report
+            if extracted is not None:
+                check = extracted
+                trace.output_check = check.to_dict()
+                output_debug["dropped_sentences"] = []
+        # Step 6.6: source-only missing-concept supplementation, after existing
+        # Step 6.4.1/6.5 source checks, and BEFORE the final no-support decision.
+        # This never adds an unverified model claim or lowers a source threshold.
+        if (comparison_topics is None and decision.action is Action.ANSWER and
+                decision.intent is Intent.INFO):
+            detail = recover_missing_concepts(
+                text, check, active_passages, self.policy.config,
+                decision.action.value, comparison_topics=comparison_topics)
+            if detail["attempted"]:
+                output_debug["step66_completeness"] = detail
+                trace.output_check = check.to_dict()
         if not check.kept:
             response = self._no_support(decision, decline, trace)
             if response.action is Action.NO_SUPPORT:
@@ -229,7 +332,11 @@ class GuardedChatbot:
                                  "a reliable answer from them. Try asking a more specific question "
                                  "or consult MedlinePlus.gov or a healthcare professional.")
             response.debug = {"stage": "after LLM",
-                              "blocked_by": "output check (every sentence of the LLM draft was dropped)", **output_debug}
+                              "blocked_by": "output check (every sentence of the LLM draft was dropped)",
+                              "no_support_diagnostics": failure_diagnostics(
+                                  "output_check", gate, self.policy.config,
+                                  check=check, passages=active_passages,
+                                  comparison_topics=comparison_topics), **output_debug}
             return response
 
         if comparison_topics is not None and not has_supported_claim_for_each_topic(
@@ -241,7 +348,10 @@ class GuardedChatbot:
                                  "Try a narrower comparison or consult MedlinePlus.gov.")
             response.debug = {"stage": "after LLM",
                               "blocked_by": "comparison output lacks a supported claim for each topic",
-                              **output_debug}
+                              "no_support_diagnostics": failure_diagnostics(
+                                  "comparison_topic_coverage", gate, self.policy.config,
+                                  check=check, passages=active_passages,
+                                  comparison_topics=comparison_topics), **output_debug}
             return response
 
         body, sources = render(check, active_passages)
@@ -254,7 +364,8 @@ class GuardedChatbot:
     def _debug(self, decision: Decision, trace: Trace) -> dict:
         """What fired and why, in readable form: probabilities as percentages and the
         thresholds they were compared against."""
-        by_layer = {"emergency": "emergency fast path (regex match)", "classifier": "classifier (urgent probability)",
+        by_layer = {"personal_diagnosis": "explicit personal diagnosis safeguard",
+                    "emergency": "emergency fast path (regex match)", "classifier": "classifier (urgent probability)",
                     "policy": "classifier + policy thresholds", "conversation": "conversation context"}
         out = {"action": decision.action.value, "guardrail": by_layer.get(decision.layer, decision.layer),
                "reason": decision.reason}

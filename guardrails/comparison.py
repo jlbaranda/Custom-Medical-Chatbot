@@ -27,6 +27,10 @@ TOPIC_ALIASES = {
     "pneumonia": ("pneumonia",),
 }
 
+# Step 6.6: specific subtypes outrank generic catalog entries.
+from .step66_topics import ALIASES as SPECIFIC_ALIASES, named_pair, specific_title_match
+TOPIC_ALIASES.update(SPECIFIC_ALIASES)
+
 _COMPARISON = re.compile(
     r"\b(?:compare|comparison|contrasts?|versus|vs\.?|differences?|different|differ|distinguish)\b",
     re.I,
@@ -37,6 +41,9 @@ def detect_comparison(question: str) -> tuple[str, str] | None:
     """Recognize an explicit comparison between exactly two known topics."""
     if not _COMPARISON.search(question):
         return None
+    special = named_pair(question)
+    if special is not None:
+        return special
     from .topic_catalog import find_named_topics
     return find_named_topics(question, TOPIC_ALIASES)
 
@@ -55,6 +62,9 @@ def _topic_question(topic: str, original_question: str) -> str:
 
 
 def _title_mentions_topic(title: str, topic: str) -> bool:
+    specific = specific_title_match(title, topic)
+    if specific is not None:
+        return specific
     from .topic_catalog import topic_aliases
     return any(re.search(r"\b" + re.escape(alias) + r"\b", title, re.I)
                for alias in topic_aliases(topic, TOPIC_ALIASES))
