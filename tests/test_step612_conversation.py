@@ -121,7 +121,7 @@ def test_reminder_on_no_support():
 
 def test_normal_followup_preserves_context():
     d,q=bot().screen('How is it diagnosed?',history=history(SY))
-    assert d.action is Action.ANSWER and q==SY+' How is it diagnosed?'
+    assert d.action is Action.ANSWER and q=='How is asthma diagnosed?'
 
 
 def test_no_scope_for_dog_bites_or_mixed_questions():

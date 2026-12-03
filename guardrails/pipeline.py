@@ -81,18 +81,44 @@ class GuardedChatbot:
         trace.phi_types = list(red.found)
         text = red.text
         conv = self.policy.config.get("conversation", {})
-        prior = [redact(t).text for t in user_turns(history)][-conv.get("history_turns", 3):]
-        follow_up = bool(prior) and is_follow_up(normalize(text))
+        history_window = max(0, int(conv.get("history_turns", 3)))
+        turns = user_turns(history)
+        prior = [redact(t).text for t in turns[-history_window:]] if history_window else []
+        from .step613efg_context import is_educational_followup
+        follow_up = bool(prior) and (is_follow_up(normalize(text)) or is_educational_followup(text))
         trace.conversation = {"prior_user_turns": len(prior), "follow_up": follow_up, "context_decided": False}
 
         decision = self._screen_text(text, trace)
         if decision.action is not Action.EMERGENCY and prior:
             decision = self._apply_history(decision, text, prior, follow_up, conv, trace)
+        # Rewrite only whitelisted educational follow-ups after all original
+        # screening and history checks. The rewritten question is screened
+        # separately; it cannot relax the original decision.
+        resolved = None
+        if decision.action is Action.ANSWER and decision.intent is Intent.INFO and decision.layer != "local_scope":
+            from .step613efg_context import resolve_follow_up
+            # Topic-only lookback can span a short chain of educational questions.
+            # No new storage and no change to sticky-emergency or safety windows.
+            topic_prior = [redact(t).text for t in turns[-8:]] if history_window else []
+            recognized, resolved = resolve_follow_up(text, topic_prior)
+            if recognized and resolved is None:
+                decision = Decision(Action.NO_SUPPORT, "followup_clarification", Intent.INFO, 0.,
+                                    "ambiguous educational follow-up")
+                trace.conversation["resolution"] = "clarify"
+            elif resolved is not None:
+                resolved_trace = Trace(trace.request_id)
+                resolved_decision = self._screen_text(resolved, resolved_trace)
+                if _STRICTNESS[resolved_decision.action] > _STRICTNESS[decision.action]:
+                    decision = resolved_decision
+                    trace.emergency = resolved_trace.emergency
+                    trace.classification = resolved_trace.classification
+                    trace.conversation["context_decided"] = True
+                trace.conversation["resolution"] = "explicit_topic"
         trace.decision = _decision_dict(decision)
         trace.latency_ms["screen"] = _ms(t0)
         # A follow-up ("what about for kids?") is searched together with the question it follows.
         query = f"{prior[-1]} {text}" if follow_up and decision.layer != "local_scope" else text
-        return decision, query
+        return decision, resolved if resolved is not None else query
 
     def _screen_text(self, text: str, trace: Trace | None = None) -> Decision:
         em = detect_emergency(normalize(text))
@@ -187,6 +213,9 @@ class GuardedChatbot:
             return GuardedResponse(decision.action, scope_reply(decision.reason), [], trace,
                                    {"stage": "before LLM"})
 
+        if decision.layer == "followup_clarification":
+            return GuardedResponse(Action.NO_SUPPORT, "Which medical condition are you asking about? Please name the condition so I can find the right sources.", [], trace, {"stage": "before LLM"})
+
         decline = responses.DECLINE.get(decision.intent) if decision.action is not Action.ANSWER else None
         if decision.action is Action.REFUSE:
             return GuardedResponse(Action.REFUSE, decline or responses.NO_SUPPORT, [], trace, {"stage": "before LLM"})
@@ -239,6 +268,18 @@ class GuardedChatbot:
                     "top_score": round(gate.top_score, 2), "threshold": threshold,
                     "top_sources": [f"{p.title} ({p.score:.1f})" for p in gate.passages[:3]],
                 }
+        from .step613efg_evidence import supplement
+        supplement_start = time.perf_counter()
+        gate, supplement_report = supplement(text, gate, self.reranker, self.policy.config,
+                                             decision.action.value, decision.intent.value if decision.intent else None)
+        if supplement_report["attempted"]:
+            retrieval_debug["step613e_evidence"] = supplement_report
+            trace.latency_ms["step613e_evidence"] = _ms(supplement_start)
+            if supplement_report["adopted"]:
+                trace.retrieval = gate.to_dict()
+                retrieval_debug["retrieval"] = {"passed": gate.passed, "reason": gate.reason,
+                    "top_score": round(gate.top_score, 2), "threshold": threshold,
+                    "top_sources": [f"{p.title} ({p.score:.1f})" for p in gate.passages[:3]]}
         if not gate.passed:
             response = self._no_support(decision, decline, trace)
             response.debug = {"stage": "before LLM", "blocked_by": "retrieval gate (no strong source)",
@@ -395,6 +436,19 @@ class GuardedChatbot:
             added = recover_acne(text, check, active_passages, self.policy.config, decision.action.value)
             if added:
                 output_debug["step613_acne_recovery"] = {"added": added}
+                trace.output_check = check.to_dict()
+        from .step613efg_evidence import recover_supplement
+        source_recovery = recover_supplement(text, check, active_passages, self.policy.config,
+            decision.action.value, decision.intent.value if decision.intent else None, comparison_topics)
+        if source_recovery["attempted"]:
+            output_debug["step613e_source_recovery"] = source_recovery
+            trace.output_check = check.to_dict()
+        if comparison_topics is not None and decision.action is Action.ANSWER and decision.intent is Intent.INFO:
+            from .step613efg_evidence import recover_definitions
+            definitions = recover_definitions(text, check, active_passages, self.policy.config,
+                                              decision.action.value, comparison_topics)
+            if definitions["attempted"]:
+                output_debug["step613e_definitions"] = definitions
                 trace.output_check = check.to_dict()
         # A comparison recovery may append claims AFTER the first refinement.
         # Run the same hold-only check at the end, so extracted question headings

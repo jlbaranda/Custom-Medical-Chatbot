@@ -100,6 +100,24 @@ def prepare_source_sentence(text: str) -> str:
     return result if complete_sentence(result) else clean
 
 
+# Exact, narrowly scoped asthma symptom-list equivalence. No medical text
+# is rewritten; only an already-validated duplicate can be withheld.
+_ASTHMA_LIST = re.compile(r"^(?:(?:common )?symptoms of asthma include|asthma symptoms include|asthma (can cause|may cause|causes)) (.+)\.$", re.I)
+_ASTHMA_SYMPTOMS = {'wheezing':'wheeze','wheeze':'wheeze','coughing':'cough','cough':'cough',
+                    'chest tightness':'tightness','tightness in the chest':'tightness',
+                    'breathlessness':'breathing','shortness of breath':'breathing','trouble breathing':'breathing',
+                    'difficulty breathing':'breathing'}
+
+def _asthma_list_signature(text):
+    m = _ASTHMA_LIST.fullmatch(text.strip())
+    if not m:
+        return None
+    pieces = re.split(r',\s*(?:and\s+)?|\s+and\s+',m[2].lower())
+    if len(pieces) < 2 or any(piece.strip() not in _ASTHMA_SYMPTOMS for piece in pieces):
+        return None  # timing, severity or other detail is not a duplicate list
+    return (m[1].lower() if m[1] else 'includes', frozenset(_ASTHMA_SYMPTOMS[p.strip()] for p in pieces))
+
+
 def distinct_information(text: str, previous: Sequence[str]) -> bool:
     """Conservative containment check for redundant medical source excerpts.
 
@@ -116,6 +134,23 @@ def distinct_information(text: str, previous: Sequence[str]) -> bool:
             continue
         if text.casefold().strip(" .!?") == existing.casefold().strip(" .!?"):
             return False
+        # A superficially similar statement can reverse a negation, change
+        # a quantity, or add a clinically important qualifier. Never discard
+        # it solely on word overlap. This is not a contradiction resolver.
+        polarity = re.compile(r"\b(?:no|not|never|without|cannot|doesn.t|isn.t|aren.t)\b", re.I)
+        if bool(polarity.search(text)) != bool(polarity.search(existing)):
+            continue
+        if sorted(_quantities(text)) != sorted(_quantities(existing)):
+            continue
+        if {m.group(0).casefold() for m in _QUALIFIERS.finditer(text)} != {m.group(0).casefold() for m in _QUALIFIERS.finditer(existing)}:
+            continue
+        signature = _asthma_list_signature(text)
+        if signature and signature == _asthma_list_signature(existing):
+            return False
+        # A time, trigger or population detail is not just list repetition.
+        context = re.compile(r"\b(?:at night|in the morning|during an? (?:asthma )?attack|after (?:physical activity|exercise)|in (?:children|adults|pregnancy)|in infants|in older adults)\b", re.I)
+        if {m.group(0).lower() for m in context.finditer(text)} != {m.group(0).lower() for m in context.finditer(existing)}:
+            continue
         shared = len(new & old)
         from .step63_evidence import named_tests
         extra_tests = named_tests(text) - named_tests(existing)
@@ -224,15 +259,15 @@ def refine_answer(check: OutputCheck, passages: list[Passage]) -> dict:
         if not complete_sentence(sentence):
             reason = "incomplete_sentence"
             report["removed_fragments"] += 1
-        elif not distinct_information(sentence, [s for s, _ in held]):
-            reason = "repeated_information"
-            report["removed_repetitions"] += 1
         else:
             cited_passages = [passages[n - 1] for n in cites if 1 <= n <= len(passages)]
             verified, why = verify_high_impact(sentence, cited_passages)
             if not verified:
                 reason = why
                 report["held_high_impact"] += 1
+            elif not distinct_information(sentence, [s for s, _ in held]):
+                reason = "repeated_information"
+                report["removed_repetitions"] += 1
         if reason:
             # Existing citations, patient text, and source text are not added
             # to the persisted decision log; only drop counts are recorded.

@@ -22,7 +22,7 @@ async function request(path, data) {
 function node(tag, className, text) { const el=document.createElement(tag); el.className=className; if(text!==undefined)el.textContent=text;return el; }
 function appendText(parent, text) {
   // Only DOM text nodes, strong elements and safe HTTPS links. Never HTML parsing.
-  const tokens = text.split(/(https:\/\/[^\s<>]+|\*\*[^*\n]+\*\*)/g);
+  const tokens = text.split(/(https:\/\/[^\s<>]+|\*\*[^*\n]+\*\*|_General information only, not medical advice\._)/g);
   for (const token of tokens) {
     if (token.startsWith('https://')) {
       try {
@@ -32,7 +32,8 @@ function appendText(parent, text) {
         }
       } catch (_) { /* display malformed URLs as plain text */ }
     }
-    if(token.startsWith('**') && token.endsWith('**') && token.length>4) parent.append(node('strong','',token.slice(2,-2)));
+    if(token === '_General information only, not medical advice._') parent.append(node('em','medical-disclaimer',token.slice(1,-1)));
+    else if(token.startsWith('**') && token.endsWith('**') && token.length>4) parent.append(node('strong','',token.slice(2,-2)));
     else parent.append(document.createTextNode(token));
   }
 }
