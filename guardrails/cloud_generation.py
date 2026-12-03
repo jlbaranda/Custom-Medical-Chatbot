@@ -76,6 +76,9 @@ class GroqGenerator:
     def usage_snapshot(self):
         return self._manager.snapshot()
 
+    def usage_status(self):
+        return self._manager.usage_status()
+
     def close(self):
         close = getattr(self._manager.transport, "close", None)
         if close: close()

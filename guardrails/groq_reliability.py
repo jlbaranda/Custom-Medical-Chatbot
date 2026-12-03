@@ -221,6 +221,23 @@ class DailyBudget:
         con.execute('CREATE TABLE IF NOT EXISTS daily (day TEXT PRIMARY KEY, tokens INTEGER NOT NULL)')
         return con
 
+    def usage_status(self):
+        """Read the current UTC ledger without creating it or changing reservations."""
+        day=datetime.now(timezone.utc).date().isoformat()
+        result={'day_utc':day,'limit':self.cap or None,'used':None}
+        if not self.cap:
+            return result
+        if not self.path.exists():
+            result['used']=0
+            return result
+        try:
+            with closing(sqlite3.connect(self.path.resolve().as_uri()+'?mode=ro', uri=True, timeout=1)) as con:
+                row=con.execute('SELECT tokens FROM daily WHERE day=?',(day,)).fetchone()
+            result['used']=max(0,int(row[0])) if row else 0
+        except (OSError,sqlite3.Error,ValueError,TypeError):
+            pass  # Unknown is not zero.
+        return result
+
     def reserve(self, estimate):
         if not self.cap: return None
         day=datetime.now(timezone.utc).date().isoformat()
@@ -266,6 +283,27 @@ class RequestManager:
 
     def snapshot(self):
         with self.lock: return dict(self.totals)
+
+    def usage_status(self):
+        # Nonblocking: an in-flight generation can hold the manager lock for
+        # retries. The ledger still reports its current conservative reservation.
+        budget=self.budget.usage_status()
+        result={'budget':budget,'process_tokens':None,'unknown_usage_requests':None,'minute':None}
+        if not self.lock.acquire(blocking=False):
+            return result
+        try:
+            result['process_tokens']=self.totals['total_tokens']
+            result['unknown_usage_requests']=self.totals['unknown_usage_requests']
+            h=self.last_headers
+            limit=h.get('tpm_limit'); remaining=h.get('tpm_remaining')
+            if self.last_response is not None and limit is not None and limit>0 and remaining is not None and 0<=remaining<=limit:
+                age=max(0,self.clock()-self.last_response)
+                reset=h.get('tpm_reset_seconds')
+                result['minute']={'limit':limit,'remaining':remaining,'age_seconds':round(age),
+                                  'stale':reset is None or age>=reset}
+            return result
+        finally:
+            self.lock.release()
 
     def _emit(self, data):
         if self.verbose: print('[groq] '+json.dumps(data,sort_keys=True),file=sys.stderr,flush=True)

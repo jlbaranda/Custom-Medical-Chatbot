@@ -157,6 +157,34 @@ def create_app(*, model: str = MODELS[0], port: int = 8000, timeout: float = 90.
     def status():
         return {"status": "ready", "model": model, "provider": "groq"}
 
+    @app.get("/api/usage")
+    def usage(request: Request):
+        key = session_id(request)
+        with session_lock:
+            prune(time.monotonic())
+            if key not in sessions:
+                raise HTTPException(404, "Chat session expired.")
+        snapshot = getattr(app.state.bot.generator, "usage_status", None)
+        if not callable(snapshot):
+            return {"available": False}
+        try:
+            data = snapshot()
+            # Explicit allowlist; never expose raw provider data or credentials.
+            def count(value):
+                return value if type(value) is int and 0 <= value <= 10**12 else None
+            budget = data.get("budget", {})
+            minute = data.get("minute") or {}
+            day = budget.get("day_utc")
+            return {"available": True, "budget": {
+                        "day_utc": day if isinstance(day, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day) else None,
+                        "limit": count(budget.get("limit")), "used": count(budget.get("used"))},
+                    "process_tokens": count(data.get("process_tokens")),
+                    "unknown_usage_requests": count(data.get("unknown_usage_requests")),
+                    "minute": {"limit": count(minute.get("limit")), "remaining": count(minute.get("remaining")),
+                               "age_seconds": count(minute.get("age_seconds")), "stale": minute.get("stale") is not False}}
+        except Exception:
+            return {"available": False}
+
     @app.post("/api/session")
     def new_session():
         now = time.monotonic()

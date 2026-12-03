@@ -13,7 +13,7 @@ function controls() {
 }
 function resize() { question.style.height = 'auto'; question.style.height = Math.min(question.scrollHeight,180) + 'px'; }
 async function request(path, data) {
-  const options = data === undefined ? {} : { method:'POST', headers:{'Content-Type':'application/json', ...(session ? {'X-Chat-Session':session} : {})}, body:JSON.stringify(data) };
+  const options = data === undefined ? {headers: session ? {'X-Chat-Session':session} : {}} : { method:'POST', headers:{'Content-Type':'application/json', ...(session ? {'X-Chat-Session':session} : {})}, body:JSON.stringify(data) };
   const response = await fetch(path, options);
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(typeof payload.error === 'string' ? payload.error : 'Local server request failed.');
@@ -46,6 +46,7 @@ async function initialize() {
   try {
     await request('/api/status');
     const result=await request('/api/session',{});session=result.session;
+    void refreshUsage();
     status('ready — guarded medical pipeline online','ready');
   } catch (_) {status('Unable to connect. Check the server terminal, then clear to retry.','error');}
   finally {busy=false;controls();if(session)question.focus();}
@@ -61,7 +62,7 @@ prompt.addEventListener('submit',async event=>{
   } catch (error) {
     showAnswer(turn,'error',error instanceof Error ? error.message : 'Request failed.');
     status('ready','ready');
-  } finally {busy=false;controls();question.focus();scroll();}
+  } finally {busy=false;controls();question.focus();scroll();void refreshUsage();}
 });
 question.addEventListener('input',resize);
 question.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();prompt.requestSubmit();}});
@@ -71,8 +72,40 @@ $('clear').addEventListener('click',async()=>{
     if(session)await request('/api/clear',{});
     session=null;transcript.replaceChildren();question.value='';resize();
     await request('/api/status');
-    session=(await request('/api/session',{})).session;status('ready — new session','ready');
+    session=(await request('/api/session',{})).session;status('ready — new session','ready');void refreshUsage();
   } catch (_) {status('Could not clear session. Try again or reload this tab.','error');}
   finally {busy=false;controls();if(session)question.focus();scroll();}
 });
+let usagePending=false;
+const fmt = n => Number.isSafeInteger(n) && n>=0 ? n.toLocaleString() : '--';
+function unknownUsage(message) {
+  $('usage-percent').textContent='--'; $('usage-bar').value=0; $('usage-bar').dataset.level='';
+  $('usage-count').textContent=message; $('minute-count').textContent='No current reading'; $('process-count').textContent='--';
+}
+async function refreshUsage() {
+  if (!session || usagePending) return;
+  usagePending=true;
+  const key=session;
+  try {
+    const d=await request('/api/usage');
+    if(key!==session)return;
+    if(!d.available){unknownUsage('Usage unavailable');return;}
+    const b=d.budget||{}, m=d.minute||{};
+    const cap=b.limit, used=b.used;
+    if(Number.isSafeInteger(cap)&&cap>0&&Number.isSafeInteger(used)&&used>=0){
+      const pct=100*used/cap;
+      $('usage-percent').textContent=pct.toFixed(1)+'%';
+      $('usage-bar').value=Math.min(100,pct); $('usage-bar').dataset.level=pct>=90?'high':pct>=70?'warn':'';
+      $('usage-count').textContent=fmt(used)+' / '+fmt(cap)+' tokens';
+    } else {
+      $('usage-percent').textContent='--'; $('usage-bar').value=0; $('usage-bar').dataset.level='';
+      $('usage-count').textContent=cap?'Ledger unavailable':'Daily budget disabled';
+    }
+    $('minute-count').textContent=Number.isSafeInteger(m.limit)&&m.limit>0&&Number.isSafeInteger(m.remaining)
+      ? fmt(m.remaining)+' / '+fmt(m.limit)+' left ('+(m.stale?'stale':fmt(m.age_seconds)+'s ago')+')' : 'No current reading';
+    $('process-count').textContent=Number.isSafeInteger(d.process_tokens)?fmt(d.process_tokens)+' tokens'+(d.unknown_usage_requests?' + unknown':''):'Pending / unavailable';
+  } catch (_) {if(key===session)unknownUsage('Usage unavailable');}
+  finally {usagePending=false;}
+}
 initialize();
+setInterval(refreshUsage,10000);
