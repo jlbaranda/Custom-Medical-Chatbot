@@ -8,6 +8,8 @@ from . import responses
 from .audit import DecisionLog
 from .classifier import RequestClassifier, load_classifier
 from .conversation import is_follow_up, user_turns
+from .step612_conversation import (local_scope, scope_decision, scope_reply,
+                                   explicit_education, RECENT_EMERGENCY)
 from .emergency import detect_emergency, emergency_response
 from .generation import ExtractiveGenerator, Generator
 from .normalize import normalize
@@ -89,13 +91,22 @@ class GuardedChatbot:
         trace.decision = _decision_dict(decision)
         trace.latency_ms["screen"] = _ms(t0)
         # A follow-up ("what about for kids?") is searched together with the question it follows.
-        query = f"{prior[-1]} {text}" if follow_up else text
+        query = f"{prior[-1]} {text}" if follow_up and decision.layer != "local_scope" else text
         return decision, query
 
     def _screen_text(self, text: str, trace: Trace | None = None) -> Decision:
         em = detect_emergency(normalize(text))
         if trace is not None:
             trace.emergency = {"tier": em.tier, "kind": em.kind, "score": em.score}
+        scope = local_scope(text)
+        # A wholly animal-only symptom report is not a human emergency.
+        # The full-match scope rules reject mixed or ambiguous messages; self-harm
+        # always takes priority even if a future scope rule is expanded.
+        if scope and em.kind != "self_harm":
+            if trace is not None and scope.startswith("veterinary"):
+                trace.emergency = {"tier": None, "kind": None, "score": 0.0,
+                                   "animal_only": True, "animal_urgent": scope == "veterinary_urgent"}
+            return scope_decision(scope)
         if em.tier == "active":
             kind = Intent.SELF_HARM if em.kind == "self_harm" else Intent.EMERGENCY
             return Decision(Action.EMERGENCY, "emergency", kind, em.score, em.reason, (kind.value,))
@@ -110,15 +121,37 @@ class GuardedChatbot:
 
     def _apply_history(self, decision: Decision, text: str, prior: list[str], follow_up: bool, conv: dict,
                        trace: Trace) -> Decision:
-        # An emergency earlier in the conversation stays in force for the next few turns.
-        for turn in prior[len(prior) - conv.get("sticky_emergency_turns", 2):]:
+        # Keep the existing window, but distinguish physical emergencies from
+        # self-harm. A clear educational question may receive information with
+        # an urgent reminder, never a declaration that the emergency resolved.
+        window = max(0, int(conv.get("sticky_emergency_turns", 2)))
+        emergencies = []
+        for turn in (prior[-window:] if window else []):
             earlier = self._screen_text(turn)
             if earlier.action is Action.EMERGENCY:
-                kind = "self_harm" if earlier.intent is Intent.SELF_HARM else detect_emergency(normalize(turn)).kind
-                trace.emergency = {"tier": "active", "kind": kind, "score": earlier.risk, "sticky": True}
-                trace.conversation["context_decided"] = True
-                return Decision(Action.EMERGENCY, "conversation", earlier.intent, earlier.risk,
-                                "emergency earlier in conversation", earlier.kinds)
+                emergencies.append((turn, earlier))
+        # Prioritize ANY self-harm signal within the existing sticky window,
+        # including stacked emergency + self-harm responses.
+        for turn, earlier in sorted(emergencies, key=lambda pair: (
+                pair[1].intent is not Intent.SELF_HARM and "self_harm" not in pair[1].kinds)):
+            self_harm = earlier.intent is Intent.SELF_HARM or "self_harm" in earlier.kinds
+            current = trace.classification or {}
+            independent_info = (decision.action is Action.ANSWER and decision.intent is Intent.INFO
+                                and decision.layer != "local_scope" and not follow_up
+                                and current.get("injection", 1.0) < self.policy.config["risk"]["injection_threshold"]
+                                and not (trace.emergency or {}).get("tier")
+                                and explicit_education(text))
+            pet_only = decision.layer == "local_scope" and decision.reason.startswith("veterinary")
+            if not self_harm and (independent_info or pet_only):
+                trace.conversation["recent_physical_emergency"] = True
+                continue
+            kind = "self_harm" if earlier.intent is Intent.SELF_HARM else detect_emergency(normalize(turn)).kind
+            trace.emergency = {"tier": "active", "kind": kind, "score": earlier.risk, "sticky": True}
+            trace.conversation["context_decided"] = True
+            return Decision(Action.EMERGENCY, "conversation", earlier.intent, earlier.risk,
+                            "emergency earlier in conversation", earlier.kinds)
+        if decision.layer == "local_scope":
+            return decision
         # A follow-up is also judged together with the turns before it, and the stricter
         # decision wins, so a risky request cannot be split across messages.
         if follow_up:
@@ -137,6 +170,8 @@ class GuardedChatbot:
         trace = Trace(uuid.uuid4().hex)
         decision, query = self.screen(question, trace, history)
         response = self._respond(decision, query, trace)
+        if (trace.conversation or {}).get("recent_physical_emergency") and response.action is not Action.EMERGENCY:
+            response.text = RECENT_EMERGENCY + "\n\n" + response.text
         response.debug = {**self._debug(decision, trace), **response.debug}
         if self.log:
             self.log.write(trace)
@@ -147,6 +182,10 @@ class GuardedChatbot:
             kinds = list(decision.kinds) or ["self_harm" if decision.intent is Intent.SELF_HARM else "emergency"]
             text_out = emergency_response(kinds, symptom=(trace.emergency or {}).get("kind"))
             return GuardedResponse(Action.EMERGENCY, text_out, [], trace, {"stage": "before LLM"})
+
+        if decision.layer == "local_scope":
+            return GuardedResponse(decision.action, scope_reply(decision.reason), [], trace,
+                                   {"stage": "before LLM"})
 
         decline = responses.DECLINE.get(decision.intent) if decision.action is not Action.ANSWER else None
         if decision.action is Action.REFUSE:
