@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_METADATA = ROOT / "data/index/pubmedbert/metadata.jsonl"
+DEFAULT_METADATA = ROOT / "data/index/pubmedbert_native/metadata.jsonl"
 
 
 def matching_chunks(path: Path, topic: str, terms: list[str], limit: int = 10) -> list[dict]:

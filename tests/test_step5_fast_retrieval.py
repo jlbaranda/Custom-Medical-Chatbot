@@ -86,7 +86,6 @@ def fake_fast_reranker(*, batch_size=16, cache_size=512):
 
 
 def fake_fast_retriever(monkeypatch, *, cache_size=64):
-    import retrieval.fast_pubmedbert as mod
     from retrieval.fast_pubmedbert import FastPubMedBERTRetriever
 
     obj = object.__new__(FastPubMedBERTRetriever)
@@ -101,13 +100,11 @@ def fake_fast_retriever(monkeypatch, *, cache_size=64):
     obj.query_cache_hits = 0
     calls = []
 
-    def embed(*, model, input):
-        assert model == mod.EMBEDDING_MODEL
-        calls.append(input)
-        qs = input if isinstance(input, list) else [input]
-        return {"embeddings": [[1, 0] if "asthma" in q else [0, 1] for q in qs]}
+    def encode(texts):
+        calls.append(list(texts))
+        return np.asarray([[1, 0] if "asthma" in q else [0, 1] for q in texts], np.float32)
 
-    monkeypatch.setattr(mod.ollama, "embed", embed)
+    obj._encoder = SimpleNamespace(encode=encode)
     return obj, calls
 
 
@@ -128,7 +125,7 @@ def test_single_retrieval_matches_cosine_scoring_and_ranking(monkeypatch):
     expected_order = list(np.argsort(expected_scores)[::-1][:3])
     assert [p.chunk_id for p in result] == [f"id-{i}" for i in expected_order]
     assert [p.score for p in result] == [float(expected_scores[i]) for i in expected_order]
-    assert isinstance(calls[0], str)  # single-query API format preserved
+    assert calls[0] == ["What is asthma?"]  # native encoder always accepts a batch
 
 
 def test_query_cache_returns_same_passages_without_reembedding(monkeypatch):
@@ -167,16 +164,14 @@ def test_no_cache_still_deduplicates_simultaneous_embeddings(monkeypatch):
 
 def test_mismatched_embedding_dimensions_fail_closed(monkeypatch):
     r, _ = fake_fast_retriever(monkeypatch)
-    import retrieval.fast_pubmedbert as mod
-    monkeypatch.setattr(mod.ollama, "embed", lambda **_: {"embeddings": [[1, 2, 3]]})
+    monkeypatch.setattr(r._encoder, "encode", lambda _: [[1, 2, 3]])
     with pytest.raises(ValueError, match="dimensions"):
         r.search("What is asthma?", 2)
 
 
 def test_nonfinite_embedding_fails_closed(monkeypatch):
     r, _ = fake_fast_retriever(monkeypatch)
-    import retrieval.fast_pubmedbert as mod
-    monkeypatch.setattr(mod.ollama, "embed", lambda **_: {"embeddings": [[float('nan'), 1]]})
+    monkeypatch.setattr(r._encoder, "encode", lambda _: [[float('nan'), 1]])
     with pytest.raises(ValueError, match="dimensions"):
         r.search("What is asthma?", 2)
 

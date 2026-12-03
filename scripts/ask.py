@@ -6,8 +6,8 @@
     python scripts/ask.py --debug "What causes anemia?"
     python scripts/ask.py --baseline --chat  # older BM25/extractive baseline
 
-RAG is the default: PubMedBERT retrieval, MedCPT reranking from policy.toml,
-and Qwen via Ollama. All answers still pass through GuardedChatbot.
+RAG uses native Hugging Face PubMedBERT retrieval, MedCPT reranking,
+and Groq or optional Ollama text generation. All answers still pass through GuardedChatbot.
 """
 from __future__ import annotations
 
@@ -44,9 +44,9 @@ def build_chatbot(*, baseline: bool = False, model: str = DEFAULT_LANGUAGE_MODEL
         retriever = PubMedBERTRetriever()
     except FileNotFoundError as exc:
         raise FileNotFoundError(
-            "PubMedBERT index not found in data/index/pubmedbert/. "
-            "If you haven't built it, first run python scripts/run_ingestion.py "
-            "and then python scripts/build_rag_index.py."
+            "Native PubMedBERT index not found in data/index/pubmedbert_native/. "
+            "If data/chunks/chunks.jsonl is present, run python scripts/build_rag_index.py. "
+            "Run ingestion only if the source chunks are missing."
         ) from exc
 
     if provider == "groq":
