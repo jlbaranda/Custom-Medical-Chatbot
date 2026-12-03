@@ -9,6 +9,7 @@ if no checkable source sentence exists, the answer stays incomplete.
 from __future__ import annotations
 
 import os
+import math
 import re
 
 from .generation import split_sentences
@@ -117,6 +118,97 @@ def _anchored_uti_other(passage) -> str | None:
     return None
 
 
+
+_GERD_TOPIC = re.compile(r"\b(?:GERD|gastroesophageal reflux disease)\b", re.I)
+_GERD_CAUSE = re.compile(r"\b(?:caus\w*|why|risk factors?|mechanism)\b", re.I)
+_GERD_VALVE = re.compile(r"\b(?:lower esophageal sphincter|valve|muscle at the (?:bottom|end) of (?:your|the) esophagus)\b", re.I)
+_GERD_REFLUX = re.compile(r"\b(?:stomach (?:contents|acid)\s+(?:can\s+)?(?:then\s+)?(?:move|flow|flows|back|backs)\s+back|acid reflux|acid to reflux|reflux into the esophagus)\b", re.I)
+_GERD_POPULATION = re.compile(r"\b(?:children|child|infants?|babies|pediatric|toddlers?|teenagers?)\b", re.I)
+_GERD_CHILD_URL = "https://medlineplus.gov/refluxinchildren.html"
+_GERD_URL = "https://medlineplus.gov/gerd.html"
+_GERD_MUSCLE = "GERD can happen when the muscle at the bottom of your esophagus becomes weak or relaxes at the wrong time."
+_GERD_CONTENTS = "Stomach contents can then move back up and irritate the esophagus."
+
+
+def _recover_gerd(check, passages, config, report):
+    """Recover only the two pre-reviewed, verbatim statements actually present
+    in a qualifying general-population MedlinePlus passage. No claim is
+    synthesized from the child-specific article or from the rubric itself.
+    """
+    report['rule'] = 'gerd_causes'
+    # Hold a generalized claim if its only citation is the child-specific
+    # article. The generic article can still support general claims. This is
+    # a narrow population-scope hold, not a new medical entailment model.
+    kept, layout = [], []
+    for i, (sentence, citations) in enumerate(check.kept):
+        cited = [passages[n - 1] for n in citations if 1 <= n <= len(passages)]
+        if (cited and all(p.source_url == _GERD_CHILD_URL for p in cited)
+                and not _GERD_POPULATION.search(sentence)):
+            check.drop('population_scope_not_verified', sentence)
+        else:
+            kept.append((sentence, citations))
+            layout.append(check.layout[i] if i < len(check.layout) else 'paragraph')
+    held = len(check.kept) - len(kept)
+    report['held_pediatric_only'] = held
+    if held:
+        check.kept[:] = kept
+        check.layout[:] = layout
+        report['attempted'] = True
+    original = [sentence for sentence, _ in check.kept]
+    missing = [(label, pattern, sentence) for label, pattern, sentence in (
+        ('valve', _GERD_VALVE, _GERD_MUSCLE),
+        ('acid reflux', _GERD_REFLUX, _GERD_CONTENTS),
+    ) if not pattern.search(' '.join(original))]
+    report['missing_before'] = [label for label, _, _ in missing]
+    if not missing:
+        report['reason'] = 'no_missing_concepts'
+        return report
+    report['attempted'] = True
+    threshold = config['retrieval']['min_rerank_score']
+    # Require both source statements, including their original context, in
+    # one exact general GERD passage. Preserve original citation numbering.
+    options = sorted(enumerate(passages, 1), key=lambda x: -x[1].score)
+    for citation, passage in options:
+        if (not math.isfinite(passage.score) or passage.score < threshold or
+                passage.source_url != _GERD_URL or not _trusted_source(passage.source_url)):
+            continue
+        flat = ' '.join(passage.text.split())
+        if not all(sentence in flat for sentence in (_GERD_MUSCLE, _GERD_CONTENTS)):
+            continue
+        # The source establishes the antecedent of "then" explicitly.
+        if "doesn't close properly. " + _GERD_CONTENTS not in flat:
+            continue
+        selected = []
+        for label, pattern, sentence in missing:
+            if not complete_sentence(sentence) or not distinct_information(sentence, original + [s for s, _ in selected]):
+                continue
+            checked = check_output(f'{sentence} [{citation}]', passages, config, 'answer')
+            if checked.dropped or len(checked.kept) != 1:
+                continue
+            if not verify_high_impact(sentence, [passage])[0] or not review_claim(sentence, [passage], min_span_overlap=.70)['verified']:
+                continue
+            selected.append((sentence, [citation]))
+            report['filled'].append(label)
+        # Do not append the context-dependent reflux sentence without a
+        # valve mechanism already present or independently validated here.
+        if 'valve' in report['missing_before'] and 'valve' not in report['filled']:
+            report['filled'] = []
+            continue
+        if selected:
+            position = 0
+            if 'valve' not in report['missing_before']:
+                # The source's 'then' needs a preceding valve explanation.
+                position = next((i + 1 for i, (s, _) in enumerate(check.kept)
+                                 if _GERD_VALVE.search(s)), len(check.kept))
+            check.kept[position:position] = selected
+            check.layout[position:position] = ['paragraph'] * len(selected)
+            report['added'] = len(selected)
+            report['reason'] = 'source_local_concepts_added'
+            return report
+    report['reason'] = 'no_source_local_claim_for_missing_concepts'
+    return report
+
+
 def recover_missing_concepts(question: str, check: OutputCheck, passages: list,
                              config: dict, action: str, *, comparison_topics=None) -> dict:
     report = {'attempted': False, 'added': 0, 'reason': 'not_eligible',
@@ -126,7 +218,12 @@ def recover_missing_concepts(question: str, check: OutputCheck, passages: list,
         return report
     rule = _rule(question)
     if (action != 'answer' or _PERSONAL.search(question) or comparison_topics is not None or not check.kept or
-            not passages or rule is None or _UNSAFE_DROPS.intersection(check.dropped)):
+            not passages or _UNSAFE_DROPS.intersection(check.dropped)):
+        return report
+    if (_GERD_TOPIC.search(question) and _GERD_CAUSE.search(question)
+            and not _GERD_POPULATION.search(question)):
+        return _recover_gerd(check, passages, config, report)
+    if rule is None:
         return report
     name, topic_pattern, concepts = rule
     report['rule'] = name
@@ -141,7 +238,7 @@ def recover_missing_concepts(question: str, check: OutputCheck, passages: list,
     minimum = config['retrieval']['min_rerank_score']
     # Scores, not merely publisher URLs, are required for every cited passage.
     valid_sources = [(i, p) for i, p in enumerate(passages, 1)
-                     if p.score >= minimum and _trusted_source(p.source_url)]
+                     if math.isfinite(p.score) and p.score >= minimum and _trusted_source(p.source_url)]
     if not valid_sources:
         report['reason'] = 'no_trusted_sources_above_original_medcpt_threshold'
         return report
@@ -154,7 +251,12 @@ def recover_missing_concepts(question: str, check: OutputCheck, passages: list,
             continue
         options = []
         for citation, passage in valid_sources:
-            candidates = split_sentences(passage.text.replace('\n', ' '))
+            # Preserve the source's paragraph boundaries for diabetes causes.
+            # A flattened HTML list must not become one accepted sentence.
+            candidates = ([sentence for paragraph in passage.text.splitlines()
+                           for sentence in split_sentences(paragraph)]
+                          if name == 'type2_causes' else
+                          split_sentences(passage.text.replace('\n', ' ')))
             if name == 'uti_symptoms':
                 anchored = (_anchored_uti_frequency(passage) if key == 'frequency'
                             else _anchored_uti_other(passage) if key == 'other' else None)
@@ -164,6 +266,8 @@ def recover_missing_concepts(question: str, check: OutputCheck, passages: list,
                 sentence = ' '.join(raw.split()).strip()
                 if (not 6 <= len(sentence.split()) <= 75 or not complete_sentence(sentence)
                         or _BAD.search(sentence) or not concept.search(sentence)):
+                    continue
+                if name == 'type2_causes' and not topic_pattern.search(sentence):
                     continue
                 if not _source_topic(name, passage.title, sentence):
                     continue

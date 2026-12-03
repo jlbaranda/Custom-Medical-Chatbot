@@ -20,7 +20,7 @@ _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(])")
 _FINITE_VERB = re.compile(
     r"\b(?:is|are|was|were|has|have|had|can|could|may|might|will|would|shall|"
     r"should|must|does|do|did|includes?|included|involves?|involved|"
-    r"causes?|caused|forms?|formed|occurs?|occurred|develops?|developed|"
+    r"starts?|started|begins?|began|causes?|caused|forms?|formed|occurs?|occurred|develops?|developed|"
     r"helps?|helped|uses?|used|shows?|showed|reveals?|revealed|"
     r"measures?|measured|detects?|detected|identifies?|identified|"
     r"checks?|checked|affects?|affected|produces?|produced|"
@@ -64,10 +64,10 @@ def complete_sentence(text: str) -> bool:
         return False
     # Cited publisher headings are questions, not medical facts. A question
     # can meet lexical overlap and have a finite verb, so exclude it here.
-    if sentence.endswith('?'):
+    if '?' in sentence:
         return False
     # Flattened source bullet headings can become a misleading single "claim".
-    if re.search(r'\b(?:the pain|symptoms?)\s*:\s*[A-Z][a-z]+', sentence, re.I):
+    if re.search(r'\b(?:the pain|symptoms?|combination of factors|risk factors)\s*:\s*[A-Z][a-z]+', sentence, re.I):
         return False
     if sentence.endswith(("...", "..")) or re.match(r"^(?:e\.g\.|for example|such as)\b", sentence, re.I):
         return False

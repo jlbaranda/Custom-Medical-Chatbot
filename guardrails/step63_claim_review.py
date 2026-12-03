@@ -21,7 +21,14 @@ _SENTENCES = re.compile(r"(?<=[.!?])\s+")
 
 
 def _windows(text: str) -> list[str]:
-    parts = [part.strip() for part in _SENTENCES.split(text.replace("\n", " ")) if part.strip()]
+    # Preserve genuine paragraph boundaries first. Flattened HTML lists can
+    # otherwise attach a negative bullet to an unrelated affirmative sentence.
+    paragraphs = re.split(r"\n\s*\n", text)
+    local = [part.strip() for paragraph in paragraphs
+             for part in _SENTENCES.split(paragraph.replace("\n", " ")) if part.strip()]
+    # Retain legacy flattened windows for explicitly anchored list recovery.
+    flat = [part.strip() for part in _SENTENCES.split(text.replace("\n", " ")) if part.strip()]
+    parts = list(dict.fromkeys(local + flat))
     # Some extracted HTML has poor sentence punctuation. Cap the large pieces
     # so an entire 350-word passage cannot satisfy unrelated word matches.
     expanded: list[str] = []
