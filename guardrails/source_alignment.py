@@ -24,7 +24,13 @@ _TRANSITION = re.compile(r"\b(?:in contrast|on the other hand)\b", re.IGNORECASE
 def mentioned_topics(text: str, topics: tuple[str, str]) -> set[str]:
     """Explicitly named supported conditions in an individual claim."""
     found: set[str] = set()
+    from .step613c_comparison import claim_mentions
     for topic in topics:
+        explicit = claim_mentions(text, topic)
+        if explicit is not None:
+            if explicit:
+                found.add(topic)
+            continue
         if any(re.search(r"\b" + re.escape(alias) + r"\b", text, re.IGNORECASE)
                for alias in topic_aliases(topic, TOPIC_ALIASES)):
             found.add(topic)

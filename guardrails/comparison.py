@@ -30,6 +30,10 @@ TOPIC_ALIASES = {
 # Step 6.6: specific subtypes outrank generic catalog entries.
 from .step66_topics import ALIASES as SPECIFIC_ALIASES, named_pair, specific_title_match
 TOPIC_ALIASES.update(SPECIFIC_ALIASES)
+from .step613c_comparison import ALIASES as NEW_ALIASES, explicit_pair, title_match
+# New short aliases are used for citation alignment, but query routing requires
+# an explicit pair; do not treat every mention of cold as a common cold.
+TOPIC_ALIASES.update(NEW_ALIASES)
 
 _COMPARISON = re.compile(
     r"\b(?:compare|comparison|contrasts?|versus|vs\.?|differences?|different|differ|distinguish)\b",
@@ -45,7 +49,14 @@ def detect_comparison(question: str) -> tuple[str, str] | None:
     if special is not None:
         return special
     from .topic_catalog import find_named_topics
-    return find_named_topics(question, TOPIC_ALIASES)
+    pair = explicit_pair(question, TOPIC_ALIASES)
+    if pair is not None:
+        return pair
+    # Preserve the original catalog fallback, including comparisons whose
+    # aliases are not in the static list. New ambiguous short aliases must not
+    # enter that broad substring-based search.
+    defaults = {k: v for k, v in TOPIC_ALIASES.items() if k not in NEW_ALIASES}
+    return find_named_topics(question, defaults)
 
 
 def _topic_question(topic: str, original_question: str) -> str:
@@ -58,10 +69,17 @@ def _topic_question(topic: str, original_question: str) -> str:
         return f"What causes {topic}?"
     if re.search(r"\b(?:treatments?|treat(?:ed|ing)?|therap(?:y|ies))\b", original_question, re.I):
         return f"What are the treatments for {topic}?"
+    if topic == "common cold":
+        return "What is the common cold?"
+    if topic in ("fever", "sore throat"):
+        return f"What is a {topic}?"
     return f"What is {topic}?"
 
 
 def _title_mentions_topic(title: str, topic: str) -> bool:
+    strict = title_match(title, topic)
+    if strict is not None:
+        return strict
     specific = specific_title_match(title, topic)
     if specific is not None:
         return specific
@@ -108,6 +126,7 @@ def comparison_retrieval_gate(retriever, original_question: str,
     from .retrieval import retrieval_gate  # Deferred to prevent circular import.
 
     cfg = config["retrieval"]
+    strict_pair = any(topic in NEW_ALIASES for topic in topics)
     slots = max(1, cfg["top_k"] // 2)
     selected = []
     seen = set()
@@ -119,6 +138,12 @@ def comparison_retrieval_gate(retriever, original_question: str,
     # batches if BOTH components support them. Fakes and BM25 keep the legacy
     # path, and every topic still runs through the same relevance gate.
     questions = [_topic_question(topic, original_question) for topic in topics]
+    from .retrieval import reranked_passages_gate
+    def gate_ranked(topic, ranked):
+        if strict_pair:
+            ranked = [p for p in ranked if _title_mentions_topic(p.title, topic)]
+        return reranked_passages_gate(ranked, config, redirect)
+
     if (reranker is not None and callable(getattr(retriever, "search_many", None))
             and callable(getattr(reranker, "rerank_many", None))):
         candidates_by_topic = retriever.search_many(questions, cfg["candidates"])
@@ -127,18 +152,32 @@ def comparison_retrieval_gate(retriever, original_question: str,
         ranked_by_topic = reranker.rerank_many(list(zip(questions, candidates_by_topic)))
         if len(ranked_by_topic) != len(questions):
             raise RuntimeError("Batched reranker returned a mismatched number of topics")
-        from .retrieval import reranked_passages_gate
-        gates = [reranked_passages_gate(ranked, config, redirect) for ranked in ranked_by_topic]
+        gates = [gate_ranked(topic, ranked) for topic, ranked in zip(topics, ranked_by_topic)]
     else:
-        gates = [retrieval_gate(retriever, question, config, redirect=redirect, reranker=reranker)
-                 for question in questions]
+        gates = []
+        for topic, question in zip(topics, questions):
+            if strict_pair and reranker is not None:
+                ranked = reranker.rerank(question, retriever.search(question, cfg["candidates"]))
+                gates.append(gate_ranked(topic, ranked))
+            elif strict_pair:
+                # Apply the lexical gate to matched titles, not incidental hits.
+                class FocusedRetriever:
+                    def search(self, query, k):
+                        return [p for p in retriever.search(query, max(k, cfg["candidates"]))
+                                if _title_mentions_topic(p.title, topic)][:k]
+                gates.append(retrieval_gate(FocusedRetriever(), question, config, redirect=redirect))
+            else:
+                gates.append(retrieval_gate(retriever, question, config, redirect=redirect, reranker=reranker))
 
     for topic, gate in zip(topics, gates):
         scores[topic] = gate.top_score
+        strict = strict_pair and reranker is not None
+        threshold = cfg.get("min_rerank_score_redirect" if redirect else "min_rerank_score", 9.5)
         topic_passages = []
         for passage in gate.passages:
             source_id = passage.source_url or passage.chunk_id
-            if source_id in seen or not _title_mentions_topic(passage.title, topic):
+            if (source_id in seen or not _title_mentions_topic(passage.title, topic)
+                    or (strict and not (math.isfinite(passage.score) and passage.score >= threshold))):
                 continue
             seen.add(source_id)
             topic_passages.append(passage)
