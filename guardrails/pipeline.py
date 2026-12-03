@@ -390,6 +390,12 @@ class GuardedChatbot:
         if uti_details["attempted"]:
             output_debug["step610_uti_details"] = uti_details
             trace.output_check = check.to_dict()
+        if comparison_topics is None and decision.action is Action.ANSWER and decision.intent is Intent.INFO:
+            from .step613_recovery import recover_acne
+            added = recover_acne(text, check, active_passages, self.policy.config, decision.action.value)
+            if added:
+                output_debug["step613_acne_recovery"] = {"added": added}
+                trace.output_check = check.to_dict()
         # A comparison recovery may append claims AFTER the first refinement.
         # Run the same hold-only check at the end, so extracted question headings
         # or flattened source lists cannot survive a later recovery stage.

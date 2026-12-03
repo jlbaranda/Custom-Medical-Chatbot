@@ -29,7 +29,7 @@ _FINITE_VERB = re.compile(
     r"blocks?|blocked|assesses?|assessed|evaluates?|evaluated|"
     r"collects?|collected|asks?|asked|examines?|examined|"
     r"tested|contains?|contained|confirms?|confirmed|"
-    r"diagnoses?|diagnosed|provides?|provided)\b", re.I
+    r"diagnoses?|diagnosed|provides?|provided|clogs?|clogged)\b", re.I
 )
 _FRAG = re.compile(r"^(?P<subject>[A-Z][^.!?;,]{5,110}),\s+such as\s+(?P<examples>[^.!?]{4,160})\.$", re.I)
 _NUMERIC = re.compile(r"(?<![\w])\d+(?:[.,]\d+)?(?![\w])")
@@ -71,6 +71,12 @@ def complete_sentence(text: str) -> bool:
         return False
     if sentence.endswith(("...", "..")) or re.match(r"^(?:e\.g\.|for example|such as)\b", sentence, re.I):
         return False
+    # Recognize a finite predicate after a parenthetical example clause.
+    # Do not treat the bare fragment "Hormone changes, such as ..." as a claim.
+    role = re.match(r"^(?P<subject>[^,.;!?]{2,100}?)(?:,\s+such as [^,.;!?]{1,160},)?\s+"
+                    r"(?:probably |likely |possibly )?plays? (?:an? |some )?role\b", sentence, re.I)
+    if role and not re.search(r"\b(?:that|which|who|if|when|whether|because|to|playing)\b", role['subject'], re.I):
+        return True
     return bool(_FINITE_VERB.search(sentence))
 
 

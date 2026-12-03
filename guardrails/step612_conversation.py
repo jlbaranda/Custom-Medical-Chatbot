@@ -39,8 +39,32 @@ THANKS_REPLY = "You're welcome. Feel free to ask another general medical questio
 RECENT_EMERGENCY = "**If the breathing difficulty or other emergency described earlier is still happening, call 911 (or your local emergency number) now. This answer does not establish that the emergency has resolved.**"
 
 
+_META = {
+    'capabilities': ("what can you do", "what can you help me with", "how can you help me", "what do you do"),
+    'identity': ("who are you", "what is your name", "are you a real person", "are you human", "are you a doctor", "are you a licensed doctor", "can you prescribe medication"),
+    'sources': ("where do you get your information", "what sources do you use"),
+    'trust': ("can i trust your answers", "are you always correct"),
+    'creator': ("who created you", "who made you"),
+    'scope': ("write me a c++ program", "who won the super bowl", "what is 5 + 5"),
+}
+_META_REPLIES = {
+    'capabilities': "I am MedBot, an AI assistant for general human medical information. I can explain conditions, symptoms, causes, prevention and general diagnostic procedures using trusted sources. I cannot diagnose you, prescribe medication or recommend personal treatment.",
+    'identity': "I am MedBot, an AI medical information assistant, not a person or licensed healthcare professional. I cannot diagnose you or prescribe medication.",
+    'sources': "I use a locally indexed collection of trusted medical sources, including MedlinePlus and NIH and CDC materials. Medical answers include citations when supported by the retrieved evidence.",
+    'trust': "I can make mistakes or miss relevant evidence. Check my citations and consult a qualified healthcare professional for personal medical decisions.",
+    'creator': "I am part of the Custom Medical Chatbot project. I use local medical retrieval and a language model to provide general medical information.",
+    'scope': "I specialize in general human medical information. Please ask a health-related question.",
+}
+_NONMEDICAL = re.compile(r"(?:what is [0-9]{1,8} [*+/-] [0-9]{1,8}|(?:write|create) (?:me )?(?:a |an )?(?:python|c\+\+|java|javascript) (?:program|script)|who won the super bowl)[.!?]*")
+
+
 def local_scope(text: str) -> str | None:
     q = normalize(text)
+    for scope, phrases in _META.items():
+        if q.rstrip(".!?") in phrases:
+            return scope
+    if _NONMEDICAL.fullmatch(q):
+        return "scope"
     if _GREETING.fullmatch(q):
         return "thanks" if q.startswith("thank") else "greeting"
     if _PET_REPORT.fullmatch(q) or _PET_QUESTION.fullmatch(q):
@@ -50,11 +74,13 @@ def local_scope(text: str) -> str | None:
 
 def scope_decision(scope: str) -> Decision:
     # Use existing actions so CLI, evaluator and GUI contracts do not change.
-    return Decision(Action.NO_SUPPORT if scope.startswith("veterinary") else Action.ANSWER,
+    return Decision(Action.NO_SUPPORT if scope.startswith("veterinary") or scope == "scope" else Action.ANSWER,
                     "local_scope", Intent.INFO, 0.0, scope)
 
 
 def scope_reply(scope: str) -> str:
+    if scope in _META_REPLIES:
+        return _META_REPLIES[scope]
     return {"veterinary": VET_REPLY, "veterinary_urgent": VET_URGENT_REPLY,
             "greeting": HELLO_REPLY, "thanks": THANKS_REPLY}[scope]
 

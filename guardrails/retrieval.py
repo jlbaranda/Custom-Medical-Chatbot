@@ -121,7 +121,25 @@ def retrieval_gate(retriever: Retriever, query: str, config: dict, redirect: boo
     if topics is not None:
         return comparison_retrieval_gate(retriever, query, config, topics, redirect=redirect, reranker=reranker)
     if reranker is not None:
-        passages = reranker.rerank(query, retriever.search(query, cfg["candidates"]))
+        candidates = retriever.search(query, cfg["candidates"])
+        passages = reranker.rerank(query, candidates)
+        from .step613_topics import request_topic, primary_passages
+        named = request_topic(query) if not redirect else None
+        if named:
+            topic, risk = named
+            focused = primary_passages(passages, topic)
+            gate = reranked_passages_gate(focused, config, redirect)
+            # Risk-factor wording can confuse the reranker. Try a narrow cause
+            # formulation, but only use it to find evidence; the original
+            # question remains unchanged for generation and output checks.
+            if not gate.passed and risk:
+                retry = f"What causes {topic}?"
+                alternatives = primary_passages(retriever.search(retry, cfg["candidates"]), topic)
+                retried = reranked_passages_gate(reranker.rerank(retry, alternatives), config, redirect)
+                if retried.passed:
+                    return GateResult(True, retried.passages, retried.top_score, retried.coverage,
+                                      "topic-focused cause query; risk-factor support still required")
+            return gate
         return reranked_passages_gate(passages, config, redirect)
 
     # Lexical fallback when no reranker is configured.
