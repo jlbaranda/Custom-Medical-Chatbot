@@ -10,7 +10,8 @@ without an appropriate privacy/compliance review of the entire deployment.
 from __future__ import annotations
 
 import os
-from .groq_reliability import SDKTransport, RequestManager
+from .groq_reliability import SDKTransport, RequestManager, ROOT
+from .groq_daily_usage import ProviderDailyUsage
 
 from .generation import SYSTEM_PROMPT, format_sources
 from .citation_format import citation_format_guide
@@ -71,7 +72,9 @@ class GroqGenerator:
         self.timeout = timeout
         self.name = f"groq:{model}"
         _completion_limit()  # Validate configuration before loading the SDK.
-        self._manager = RequestManager(transport if transport is not None else SDKTransport(self.api_key, timeout))
+        daily_usage = (ProviderDailyUsage.for_key(ROOT / 'data/api_usage/groq_provider_usage.sqlite3', self.api_key, model)
+                       if transport is None else None)
+        self._manager = RequestManager(transport if transport is not None else SDKTransport(self.api_key, timeout), daily_usage=daily_usage)
 
     def usage_snapshot(self):
         return self._manager.snapshot()

@@ -22,3 +22,12 @@ textarea:focus {caret-color:var(--green)}
 .usage-panel progress[data-level="high"]{accent-color:var(--red)}.usage-panel progress[data-level="high"]::-webkit-progress-value{background:var(--red)}.usage-panel progress[data-level="high"]::-moz-progress-bar{background:var(--red)}
 .usage-detail,.usage-note{color:var(--muted);overflow-wrap:anywhere}.usage-note{margin-top:18px;font-size:10px}.usage-rule{border-top:1px solid var(--line);margin:14px 0}
 @media(max-width:640px){.workspace{flex-direction:column}.usage-panel{width:100%;flex:0 0 auto;max-height:112px;display:grid;grid-template-columns:1fr 1fr;gap:2px 14px;padding:8px 14px;border-left:0;border-top:1px solid var(--line)}.usage-heading,.usage-note,.usage-rule,.usage-panel .usage-label:not(:nth-child(2)){display:none}.usage-percent{font-size:16px}.usage-panel progress{margin:0}.usage-detail{font-size:10px}}
+
+/* Collapsible rail: hiding it returns all available width to the console. */
+.usage-heading{display:flex;align-items:center;justify-content:space-between;gap:6px}
+#usage-close{padding:0 6px;font-size:16px;line-height:1.2}
+#usage-toggle[aria-expanded="true"]{color:var(--green)}
+.usage-percent[data-level="warn"]{color:var(--amber)}
+.usage-percent[data-level="high"]{color:var(--red)}
+#provider-retry{color:var(--amber)}
+@media(max-width:640px){.usage-panel{display:block;max-height:40dvh;padding:10px 14px}.usage-heading,.usage-note,.usage-rule,.usage-panel .usage-label:not(:nth-child(2)){display:block}.usage-heading{display:flex;margin-bottom:8px}.titlebar{gap:6px}.titlebar button{padding:4px 7px}}

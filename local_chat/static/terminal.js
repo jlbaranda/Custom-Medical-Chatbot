@@ -76,9 +76,39 @@ $('clear').addEventListener('click',async()=>{
   } catch (_) {status('Could not clear session. Try again or reload this tab.','error');}
   finally {busy=false;controls();if(session)question.focus();scroll();}
 });
-let usagePending=false;
+let usagePending=false, retryDeadline=null;
+const panel=$('usage-panel'), toggle=$('usage-toggle');
+function setUsageOpen(open, restoreFocus=false) {
+  panel.hidden=!open; toggle.setAttribute('aria-expanded',String(open));
+  try { localStorage.setItem('medbot-usage-open',open?'1':'0'); } catch (_) {}
+  if(restoreFocus)toggle.focus();
+  if(open)void refreshUsage();
+}
+try {if(localStorage.getItem('medbot-usage-open')==='0')setUsageOpen(false);} catch (_) {}
+toggle.addEventListener('click',()=>setUsageOpen(panel.hidden));
+$('usage-close').addEventListener('click',()=>setUsageOpen(false,true));
+function tickRetry(){
+  if(retryDeadline===null)return;
+  const n=Math.max(0,Math.ceil((retryDeadline-performance.now())/1000));
+  $('provider-retry').textContent=n?'Retry in '+Math.floor(n/60)+':'+String(n%60).padStart(2,'0'):'Retry window elapsed; quota unconfirmed';
+  if(!n){retryDeadline=null;$('provider-age').textContent=$('provider-age').textContent.replace('Last reported','Historical reading');}
+}
+function renderProvider(p){
+  retryDeadline=null;
+  const valid=Number.isSafeInteger(p.limit)&&p.limit>0&&Number.isSafeInteger(p.used)&&p.used>=0;
+  const pct=valid?100*p.used/p.limit:0,level=valid?(pct>=90?'high':pct>=70?'warn':''):'';
+  $('provider-percent').textContent=valid?pct.toFixed(2)+'%':'--';
+  $('provider-percent').dataset.level=level;$('provider-bar').value=Math.min(100,pct);$('provider-bar').dataset.level=level;
+  $('provider-count').textContent=valid?fmt(p.used)+' / '+fmt(p.limit)+' tokens; '+fmt(Math.max(0,p.limit-p.used))+' left at reading':'No provider reading yet';
+  $('provider-age').textContent=valid&&Number.isSafeInteger(p.observed_at)?(p.stale?'Historical reading':'Last reported')+': '+new Date(p.observed_at*1000).toLocaleString():'';
+  $('provider-retry').textContent='';
+  if(valid&&Number.isSafeInteger(p.retry_after_seconds)&&p.retry_after_seconds>0){retryDeadline=performance.now()+p.retry_after_seconds*1000;tickRetry();}
+  else if(valid&&p.retry_after_seconds===0)$('provider-retry').textContent='Retry window elapsed; quota unconfirmed';
+}
+setInterval(tickRetry,1000);
 const fmt = n => Number.isSafeInteger(n) && n>=0 ? n.toLocaleString() : '--';
 function unknownUsage(message) {
+  renderProvider({});
   $('usage-percent').textContent='--'; $('usage-bar').value=0; $('usage-bar').dataset.level='';
   $('usage-count').textContent=message; $('minute-count').textContent='No current reading'; $('process-count').textContent='--';
 }
@@ -91,6 +121,7 @@ async function refreshUsage() {
     if(key!==session)return;
     if(!d.available){unknownUsage('Usage unavailable');return;}
     const b=d.budget||{}, m=d.minute||{};
+    renderProvider(d.provider_daily||{});
     const cap=b.limit, used=b.used;
     if(Number.isSafeInteger(cap)&&cap>0&&Number.isSafeInteger(used)&&used>=0){
       const pct=100*used/cap;

@@ -13,6 +13,7 @@
     <header class="titlebar">
       <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
       <span class="window-title">medical-chatbot <span class="muted">/ localhost</span></span>
+      <button id="usage-toggle" type="button" aria-controls="usage-panel" aria-expanded="true" title="Toggle token usage sidebar">tokens</button>
       <button id="clear" class="clear" type="button" title="Start a new chat">clear</button>
     </header>
     <div class="workspace">
@@ -26,8 +27,15 @@
       </form>
       <div id="pending" class="pending" role="status" hidden><span class="spinner" aria-hidden="true"></span> retrieving and validating evidence...</div>
     </div>
-    <aside class="usage-panel" aria-label="Token usage">
-      <div class="usage-heading">TOKEN USAGE</div>
+    <aside id="usage-panel" class="usage-panel" aria-label="Token usage">
+      <div class="usage-heading">TOKEN USAGE <button id="usage-close" type="button" aria-label="Close token usage sidebar" title="Close sidebar">&times;</button></div>
+      <div class="usage-label">Groq daily usage</div>
+      <div id="provider-percent" class="usage-percent">--</div>
+      <progress id="provider-bar" max="100" value="0" aria-label="Last reported Groq daily usage"></progress>
+      <div id="provider-count" class="usage-detail">No provider reading yet</div>
+      <div id="provider-age" class="usage-detail"></div>
+      <div id="provider-retry" class="usage-detail" role="status"></div>
+      <div class="usage-rule"></div>
       <div class="usage-label">Local daily budget</div>
       <div id="usage-percent" class="usage-percent">--</div>
       <progress id="usage-bar" max="100" value="0" aria-label="Local daily token budget used"></progress>
@@ -39,7 +47,7 @@
       <div class="usage-rule"></div>
       <div class="usage-label">This server session</div>
       <div id="process-count" class="usage-detail">--</div>
-      <div class="usage-note">Local budget is not the Groq daily quota. Counts can include reservations.</div>
+      <div class="usage-note">Groq daily usage is a historical provider reading, not a live quota. Local budget is separate and can include reservations.</div>
     </aside>
     </div>
   </main>

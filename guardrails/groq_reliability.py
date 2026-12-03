@@ -267,8 +267,9 @@ COUNTERS=('attempts','successful_requests','failed_requests','retries','prompt_t
 
 
 class RequestManager:
-    def __init__(self, transport, *, budget=None, sleep=None, clock=None):
+    def __init__(self, transport, *, budget=None, sleep=None, clock=None, daily_usage=None):
         self.transport=transport
+        self.daily_usage=daily_usage
         self.retries=env_int('MEDICAL_GROQ_MAX_RETRIES',2,5)
         self.max_wait=env_int('MEDICAL_GROQ_MAX_WAIT_SECONDS',60,300)
         self.interval=env_int('MEDICAL_GROQ_MIN_INTERVAL_SECONDS',0,300)
@@ -288,7 +289,8 @@ class RequestManager:
         # Nonblocking: an in-flight generation can hold the manager lock for
         # retries. The ledger still reports its current conservative reservation.
         budget=self.budget.usage_status()
-        result={'budget':budget,'process_tokens':None,'unknown_usage_requests':None,'minute':None}
+        result={'budget':budget,'process_tokens':None,'unknown_usage_requests':None,'minute':None,
+                'provider_daily':self.daily_usage.status() if self.daily_usage is not None else None}
         if not self.lock.acquire(blocking=False):
             return result
         try:
@@ -357,6 +359,14 @@ class RequestManager:
                     f'Groq rate limit cooldown is active. Retry after {math.ceil(remaining)} seconds.',
                     headers=details)
             self.blocked_until=None; self.blocked_error=None
+            # A previous process may have received a daily rejection for this
+            # credential/model. Honor only the provider's explicit retry interval.
+            prior=self.daily_usage.status() if self.daily_usage is not None else None
+            if prior and prior['retry_after_seconds']:
+                remaining=prior['retry_after_seconds']
+                raise GroqProviderError('groq_rate_limit',
+                    f'Groq daily quota cooldown is active. Retry after {remaining} seconds.',
+                    quota='tokens_per_day',headers={'retry_after_seconds':remaining})
             estimate=estimate_tokens(body); waited=0.
             for attempt in range(self.retries+1):
                 waited+=self._pace(estimate,self.max_wait-waited)
@@ -369,6 +379,7 @@ class RequestManager:
                     self.totals['failed_requests']+=1; self.totals['unknown_usage_requests']+=1
                     self.last_headers={k:v for k,v in error.details.items() if k.startswith(('rpd_','tpm_'))}
                     self.last_response=self.clock()
+                    if self.daily_usage is not None: self.daily_usage.record(error.details)
                     self._emit(error.details)
                     delay=self._retry_delay(error,attempt)
                     if attempt>=self.retries or delay is None or waited+delay>self.max_wait:
