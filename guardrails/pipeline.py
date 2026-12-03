@@ -183,24 +183,18 @@ class GuardedChatbot:
                     "top_score": round(gate.top_score, 2), "threshold": threshold,
                     "top_sources": [f"{p.title} ({p.score:.1f})" for p in gate.passages[:3]],
                 }
-        # Step 6.7: optional admin-enabled read-only lookup of two fixed,
-        # trusted UTI diagnosis pages. No user text is sent to those sites.
-        # Every fetched passage still has to pass the original MedCPT gate.
-        if (not gate.passed and decision.action is Action.ANSWER and
-                decision.intent is Intent.INFO and getattr(gate, "topics", None) is None
-                and self.reranker is not None):
-            from .step67_uti_sources import retry_curated_uti_diagnosis
-            source_start = time.perf_counter()
-            alternate, source_report = retry_curated_uti_diagnosis(
-                text, self.reranker, self.policy.config)
-            if source_report["attempted"]:
-                retrieval_debug["step67_curated_sources"] = source_report
-                trace.latency_ms["step67_curated_sources"] = _ms(source_start)
-            if alternate is not None:
-                prior_reason = gate.reason
-                gate = alternate
+        # Step 6.10: locally reviewed UTI evidence, independently reranked.
+        # Replaces the old live source lookup; no extra network requests.
+        from .step610_uti_evidence import supplement_uti_gate
+        source_start = time.perf_counter()
+        gate, source_report = supplement_uti_gate(
+            text, gate, self.reranker, self.policy.config,
+            decision.action.value, decision.intent.value if decision.intent else None)
+        if source_report["attempted"]:
+            retrieval_debug["step610_local_uti_evidence"] = source_report
+            trace.latency_ms["step610_local_uti_evidence"] = _ms(source_start)
+            if source_report["adopted"]:
                 trace.retrieval = gate.to_dict()
-                trace.retrieval["previous_gate_failure"] = prior_reason
                 retrieval_debug["retrieval"] = {
                     "passed": gate.passed, "reason": gate.reason,
                     "top_score": round(gate.top_score, 2), "threshold": threshold,
@@ -348,6 +342,15 @@ class GuardedChatbot:
             if detail["attempted"]:
                 output_debug["step66_completeness"] = detail
                 trace.output_check = check.to_dict()
+        # Step 6.10: only source-local, separately validated UTI details.
+        from .step610_uti_evidence import recover_uti_details
+        uti_details = recover_uti_details(
+            text, check, active_passages, self.policy.config,
+            decision.action.value, decision.intent.value if decision.intent else None,
+            comparison_topics)
+        if uti_details["attempted"]:
+            output_debug["step610_uti_details"] = uti_details
+            trace.output_check = check.to_dict()
         # A comparison recovery may append claims AFTER the first refinement.
         # Run the same hold-only check at the end, so extracted question headings
         # or flattened source lists cannot survive a later recovery stage.
