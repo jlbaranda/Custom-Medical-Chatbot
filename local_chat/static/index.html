@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Custom Medical Chatbot | Console</title>
+  <link rel="stylesheet" href="/terminal.css">
+  <script src="/terminal.js" defer></script>
+</head>
+<body>
+  <main class="window" aria-label="Medical chatbot console">
+    <header class="titlebar">
+      <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+      <span class="window-title">medical-chatbot <span class="muted">/ localhost</span></span>
+      <button id="clear" class="clear" type="button" title="Start a new chat">clear</button>
+    </header>
+    <div class="console" id="console">
+      <div id="status" class="connection-status" role="status">Connecting to local backend...</div>
+      <section id="transcript" role="log" aria-live="polite" aria-label="Conversation"></section>
+      <form id="prompt" autocomplete="off">
+        <label for="question" class="user-prefix">you&gt;</label>
+        <textarea id="question" rows="1" maxlength="4000" aria-label="Medical question" spellcheck="false" autocapitalize="off" enterkeyhint="send" disabled></textarea>
+        <button id="send" type="submit" aria-label="Send question" hidden disabled>Send</button>
+      </form>
+      <div id="pending" class="pending" role="status" hidden><span class="spinner" aria-hidden="true"></span> retrieving and validating evidence...</div>
+    </div>
+  </main>
+</body>
+</html>
