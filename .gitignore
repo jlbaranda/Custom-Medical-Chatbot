@@ -114,3 +114,59 @@ Desktop.ini
 # Trained guardrail models (reproducible: python -m guardrails.train)
 # ------------------------------------------------------------
 models/
+
+
+# BEGIN medical-chatbot release hygiene
+# Local generated corpus/index/usage/evaluation files (not source fixtures).
+/data/raw/*
+!/data/raw/.gitkeep
+/data/discovery/**
+!/data/discovery/.gitkeep
+/data/documents/**
+!/data/documents/.gitkeep
+/data/chunks/*
+!/data/chunks/.gitkeep
+/data/logs/*
+!/data/logs/.gitkeep
+/data/index/
+/data/evaluation/
+/data/api_usage/
+/data/models/
+/models/
+# Credentials and machine-specific state.
+.env
+.env.*
+!.env.example
+!.env.template
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.idea/
+*.bak
+# Late one-time delivery artifacts (not historical installer test fixtures).
+/_step68_payload/
+/_step69_payload/
+/_step610_payload/
+/_step611_payload/
+/_step612_payload/
+/_step613_payload/
+/_step613b_payload/
+/_step613c_payload/
+/_step613cd_payload/
+/_step613efg_payload/
+/medical_chatbot_*.zip
+/STEP6_8_README.md
+/STEP6_9_README.md
+/STEP6_10_README.md
+/STEP6_11_README.md
+/STEP6_12_README.md
+/STEP6_13_README.md
+/STEP6_13B_README.md
+/STEP6_13C_README.md
+/STEP6_13CD_README.md
+/STEP6_13EFG_README.md
+# END medical-chatbot release hygiene
+
+# Preserve generated data directory placeholders
+!data/**/.gitkeep
