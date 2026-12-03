@@ -245,7 +245,13 @@ def summarize(records: list[dict], selected_count: int, mode: str) -> dict:
             "mean_concept_coverage": round(sum(scores) / len(scores), 3) if scores else None,
         }
     coverages = [r.get("concept_fraction") for r in records if r.get("concept_fraction") is not None]
+    usage_fields = ("attempts", "successful_requests", "failed_requests", "retries", "prompt_tokens",
+                    "completion_tokens", "total_tokens", "cached_input_tokens", "uncached_plus_output_tokens",
+                    "unknown_usage_requests", "unknown_cache_requests")
+    usage_records = [r["groq_usage"] for r in records if isinstance(r.get("groq_usage"), dict)]
+    usage = {k: sum(u.get(k, 0) for u in usage_records) for k in usage_fields} if usage_records else None
     return {
+        "groq_usage": usage, "groq_usage_cases": len(usage_records),
         "mode": mode, "selected_cases": selected_count, "completed": len(records),
         "remaining": max(0, selected_count - len(records)),
         "status_counts": dict(Counter(r["status"] for r in records)),
@@ -292,6 +298,12 @@ def markdown_report(summary: dict, records: list[dict]) -> str:
     for category, group in summary["by_category"].items():
         score = group["mean_concept_coverage"]
         lines.append(f"| {category} | {group['total']} | {group['passed']} | {group['review']} | {group['failed']} | {score if score is not None else '—'} |")
+    if summary.get("groq_usage") is not None:
+        lines += ["", "## Groq usage (metadata only)", "",
+                  "Measured for retained case records only; previous error attempts removed on resume are not counted. Unknown usage/cache counts indicate missing provider metadata.",
+                  "", "| Metric | Count |", "|---|---:|"]
+        for key,value in summary["groq_usage"].items():
+            lines.append(f"| {_md_safe(key)} | {value} |")
     lines += ["", "## No-support breakdown (source metadata only)", "",
               "| Failure stage | Cases |", "|---|---:|"]
     for stage, count in sorted(summary.get("no_support_by_stage", {}).items()):
@@ -321,6 +333,9 @@ def markdown_report(summary: dict, records: list[dict]) -> str:
                       json.dumps(rec["no_support_diagnostics"], indent=2), "```", ""]
         if rec.get("error_category"):
             lines += [f"Safe error category: `{rec['error_category']}`", ""]
+        if rec.get("provider_details"):
+            lines += ["Provider diagnostics (allowlisted metadata):", "", "```json",
+                      json.dumps(rec["provider_details"], indent=2), "```", ""]
         if rec.get("screening"):
             screening = rec["screening"]
             lines += ["Classifier and policy diagnostics (no patient text stored):", "",

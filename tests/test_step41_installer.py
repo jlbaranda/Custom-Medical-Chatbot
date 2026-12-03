@@ -8,6 +8,11 @@ import pytest
 from scripts.apply_step41 import apply, patch_cloud, patch_generation, patch_output, prepare
 
 
+def historical(root, name):
+    fixture = root / 'tests/fixtures/step611_before_sdk' / (name + '.txt')
+    return fixture if fixture.is_file() else root / name
+
+
 def test_patch_is_idempotent_on_installed_project_files():
     root = Path(__file__).resolve().parents[1]
     for name, patch in (
@@ -15,13 +20,13 @@ def test_patch_is_idempotent_on_installed_project_files():
         ("guardrails/generation.py", patch_generation),
         ("guardrails/output_check.py", patch_output),
     ):
-        source = (root / name).read_text(encoding="utf-8")
+        source = historical(root, name).read_text(encoding="utf-8")
         assert patch(patch(source)) == patch(source)
 
 
 def test_cloud_patch_preserves_local_user_agent_and_custom_prompt():
     root = Path(__file__).resolve().parents[1]
-    source = (root / "guardrails/cloud_generation.py").read_text(encoding="utf-8")
+    source = historical(root, "guardrails/cloud_generation.py").read_text(encoding="utf-8")
     source = source.replace('"Content-Type": "application/json",',
                             '"Content-Type": "application/json",\n'
                             '                "User-Agent": "Custom-Medical-Chatbot/1.0",')
@@ -41,7 +46,7 @@ def test_bad_file_causes_no_writes(tmp_path):
         "guardrails/cloud_generation.py", "guardrails/generation.py", "guardrails/output_check.py")]:
         target = tmp_path / path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes((root / path).read_bytes())
+        target.write_bytes(historical(root, path).read_bytes())
     cloud = tmp_path / "guardrails/cloud_generation.py"
     cloud.write_text("INVALID SOURCE", encoding="utf-8")
     before = (tmp_path / "guardrails/output_check.py").read_bytes()

@@ -3,6 +3,7 @@
 Uses only synthetic/source-like example passages: no model or network required.
 """
 from __future__ import annotations
+from groq_test_support import install_fake
 
 import json
 
@@ -145,7 +146,7 @@ def test_cloud_payload_adds_format_instructions_without_network(monkeypatch):
         captured["body"] = json.loads(request.data.decode())
         return Reply()
 
-    monkeypatch.setattr(cloud.urllib.request, "urlopen", fake_open)
+    install_fake(monkeypatch, fake_open)
     generator = GroqGenerator(model="openai/gpt-oss-20b", api_key="test-only-not-real")
     result = generator.generate("How does asthma cause wheezing?", [ASTHMA])
     assert result.startswith("Asthma")

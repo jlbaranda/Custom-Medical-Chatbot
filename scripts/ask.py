@@ -124,6 +124,11 @@ def main() -> None:
         try:
             response = bot.ask(question, history=list(history))
         except RuntimeError as exc:
+            from guardrails.groq_reliability import GroqProviderError
+            if isinstance(exc, GroqProviderError) and args.chat:
+                print(f"Generation error: {exc}", file=sys.stderr)
+                question = None
+                continue
             ap.exit(1, f"Generation error: {exc}\n")
         print(f"[{response.action.value}]\n\n{response.text}")
         if args.debug:

@@ -9,10 +9,8 @@ without an appropriate privacy/compliance review of the entire deployment.
 """
 from __future__ import annotations
 
-import json
 import os
-import urllib.error
-import urllib.request
+from .groq_reliability import SDKTransport, RequestManager
 
 from .generation import SYSTEM_PROMPT, format_sources
 from .citation_format import citation_format_guide
@@ -58,7 +56,7 @@ class GroqGenerator:
     """Groq cloud model adapter matching guardrails.generation.Generator."""
 
     def __init__(self, model: str = DEFAULT_GROQ_MODEL,
-                 timeout: float = 90.0, api_key: str | None = None):
+                 timeout: float = 90.0, api_key: str | None = None, *, transport=None):
         self.api_key = api_key or os.environ.get("GROQ_API_KEY", "")
         if not self.api_key.strip():
             raise ValueError(
@@ -72,6 +70,15 @@ class GroqGenerator:
             raise ValueError("Groq strict structured output is not supported by this model. Use openai/gpt-oss-20b or openai/gpt-oss-120b.")
         self.timeout = timeout
         self.name = f"groq:{model}"
+        _completion_limit()  # Validate configuration before loading the SDK.
+        self._manager = RequestManager(transport if transport is not None else SDKTransport(self.api_key, timeout))
+
+    def usage_snapshot(self):
+        return self._manager.snapshot()
+
+    def close(self):
+        close = getattr(self._manager.transport, "close", None)
+        if close: close()
 
     def generate(self, question: str, passages: list[Passage]) -> str:
         prompt = (
@@ -100,34 +107,7 @@ class GroqGenerator:
             body["reasoning_effort"] = "none"
             body["reasoning_format"] = "hidden"
 
-        request = urllib.request.Request(
-            GROQ_ENDPOINT,
-            data=json.dumps(body).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {self.api_key}",
-                "Content-Type": "application/json",
-                "User-Agent": "Custom-Medical-Chatbot/1.0",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                result = json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            # Do not echo arbitrary provider error bodies or API-key-bearing headers.
-            if exc.code == 401:
-                message = "Groq rejected the API key (HTTP 401). Check GROQ_API_KEY."
-            elif exc.code == 429:
-                message = "Groq free-tier limit reached (HTTP 429). Retry later or use --provider ollama."
-            elif exc.code == 404:
-                message = f"Groq model {self.model!r} was not found (HTTP 404)."
-            else:
-                message = f"Groq API returned HTTP {exc.code}. Check provider/model availability."
-            raise RuntimeError(message) from exc
-        except urllib.error.URLError as exc:
-            raise RuntimeError("Cannot reach Groq API. Check internet connectivity.") from exc
-        except TimeoutError as exc:
-            raise RuntimeError("Groq API request timed out.") from exc
+        result = self._manager.request(body)
 
         try:
             choice = result["choices"][0]

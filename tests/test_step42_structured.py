@@ -9,6 +9,7 @@ import json
 import urllib.error
 
 import pytest
+from groq_test_support import install_fake
 
 from guardrails.cloud_generation import GroqGenerator
 from guardrails.output_check import check_output, render
@@ -199,7 +200,7 @@ def test_groq_generator_uses_schema_and_preserves_user_agent(monkeypatch):
         return Response({"choices": [{"finish_reason": "stop", "message": {
             "content": payload(claim("Asthma symptoms include wheezing and coughing.", [1]),
                                claim("Pneumonia symptoms include fever and coughing.", [2]))}}]})
-    monkeypatch.setattr(cloud.urllib.request, "urlopen", fake_open)
+    install_fake(monkeypatch, fake_open)
     result = GroqGenerator(api_key="unit-test-not-secret", model="openai/gpt-oss-20b").generate(
         "Compare asthma and pneumonia symptoms", PASSAGES)
     assert result.count("[1]") == 1 and result.count("[2]") == 1
@@ -215,7 +216,7 @@ def test_groq_generator_uses_schema_and_preserves_user_agent(monkeypatch):
 
 def test_response_with_no_claims_is_clean_no_support(monkeypatch):
     import guardrails.cloud_generation as cloud
-    monkeypatch.setattr(cloud.urllib.request, "urlopen", lambda *_a, **_kw: Response({
+    install_fake(monkeypatch, lambda *_a, **_kw: Response({
         "choices": [{"finish_reason": "stop", "message": {"content": '{"claims": []}'}}]
     }))
     assert GroqGenerator(api_key="unit-test", model="openai/gpt-oss-20b").generate(
@@ -226,14 +227,14 @@ def test_unsupported_model_fails_before_http_request(monkeypatch):
     import guardrails.cloud_generation as cloud
     def never(*args, **kwargs):
         raise AssertionError("should not send request")
-    monkeypatch.setattr(cloud.urllib.request, "urlopen", never)
+    install_fake(monkeypatch, never)
     with pytest.raises(ValueError, match="strict structured output"):
         GroqGenerator(api_key="unit-test", model="unknown/non-strict").generate("test", PASSAGES)
 
 
 def test_token_limit_fails_closed(monkeypatch):
     import guardrails.cloud_generation as cloud
-    monkeypatch.setattr(cloud.urllib.request, "urlopen", lambda *_a, **_kw: Response({
+    install_fake(monkeypatch, lambda *_a, **_kw: Response({
         "choices": [{"finish_reason": "length", "message": {
             "content": payload(claim("Asthma symptoms include wheezing and coughing.", [1]))}}]
     }))
@@ -246,7 +247,7 @@ def test_403_error_does_not_echo_key_or_provider_body(monkeypatch):
     def denied(request, timeout):
         raise urllib.error.HTTPError(request.full_url, 403, "denied", {},
                                      io.BytesIO(b"some private provider body"))
-    monkeypatch.setattr(cloud.urllib.request, "urlopen", denied)
+    install_fake(monkeypatch, denied)
     with pytest.raises(RuntimeError, match="HTTP 403") as e:
         GroqGenerator(api_key="secret-key-test").generate("test", PASSAGES)
     assert "secret-key-test" not in str(e.value)

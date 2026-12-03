@@ -12,3 +12,6 @@ transformers>=4.48
 safetensors>=0.4
 scikit-learn>=1.5
 rank-bm25>=0.2.2
+
+# Groq provider SDK (no Ollama embedding dependency)
+groq==1.7.0

@@ -203,10 +203,19 @@ def main(argv=None) -> int:
                 if case['id'] in completed:
                     print(f"[{index:02d}/{len(cases):02d}] {case['id']} SKIP (resumed)",flush=True)
                     continue
+                generator = getattr(bot, "generator", None)
+                snapshot = getattr(generator, "usage_snapshot", None) if args.mode == "live" else None
+                before = snapshot() if callable(snapshot) else None
                 try:
                     record=_screen_case(bot,case) if args.mode=="screen" else _live_case(bot,case)
                 except Exception as exc:
                     record=error_record(case,exc)
+                    if args.mode == "live" and args.provider == "groq":
+                        from guardrails.groq_reliability import GroqProviderError
+                        if isinstance(exc, GroqProviderError):
+                            record["error_category"] = exc.category
+                            record["provider_details"] = exc.details
+                            print(f"Provider: {exc}", flush=True)
                     errors+=1
                     print(f"[{index:02d}/{len(cases):02d}] {case['id']} ERROR: "
                           f"{type(exc).__name__} ({record['error_category']})",flush=True)
@@ -215,6 +224,9 @@ def main(argv=None) -> int:
                     score=f" concept={coverage:.0%}" if coverage is not None else ""
                     print(f"[{index:02d}/{len(cases):02d}] {case['id']} {record['status'].upper():6s} "
                           f"action={record['action']}{score}",flush=True)
+                if before is not None:
+                    after = snapshot()
+                    record["groq_usage"] = {k: after[k]-v for k,v in before.items()}
                 # The dataset is synthetic. Optionally avoid writing response text.
                 if args.no_save_answers:
                     record['answer']=""
@@ -223,8 +235,8 @@ def main(argv=None) -> int:
                 records.append(record)
                 # A 429 means the provider explicitly denied further requests.
                 # Don't burn through three more calls; stop and resume when available.
-                if record.get("error_category") == "groq_rate_limit":
-                    print("Stopping on provider rate limit. Results saved; use --resume later.", flush=True)
+                if record.get("error_category") in {"groq_rate_limit", "groq_local_budget", "groq_budget_storage", "groq_auth", "groq_access", "groq_model_missing"}:
+                    print("Stopping on provider restriction or budget. Results saved; use --resume after resolving it.", flush=True)
                     break
                 if errors>=args.max_errors:
                     print("Stopping: maximum runtime errors reached. Results saved; use --resume.", flush=True)

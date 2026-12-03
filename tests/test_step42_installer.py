@@ -11,22 +11,27 @@ from scripts.apply_step42 import apply, patch_cloud, patch_old_cloud_tests, patc
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def historical(root, name):
+    fixture = root / 'tests/fixtures/step611_before_sdk' / (name + '.txt')
+    return fixture if fixture.is_file() else root / name
+
+
 def test_cloud_patch_idempotent_on_installed_version():
-    text = (ROOT / "guardrails/cloud_generation.py").read_text(encoding="utf-8")
+    text = historical(ROOT, "guardrails/cloud_generation.py").read_text(encoding="utf-8")
     assert patch_cloud(patch_cloud(text)) == patch_cloud(text)
 
 
 def test_test_migration_idempotent_on_installed_fixtures():
     for path, patch in (("tests/test_cloud_generation.py", patch_old_cloud_tests),
                         ("tests/test_step41_citation_format.py", patch_step41_tests)):
-        file = ROOT / path
+        file = historical(ROOT, path)
         if file.is_file():
             text = file.read_text(encoding="utf-8")
             assert patch(patch(text)) == patch(text)
 
 
 def test_custom_user_agent_and_credentials_survive_patch():
-    path = ROOT / "guardrails/cloud_generation.py"
+    path = historical(ROOT, "guardrails/cloud_generation.py")
     source = path.read_text(encoding="utf-8")
     # Support either a fresh install or one that already contains the header.
     assert '"User-Agent"' in patch_cloud(source)
@@ -43,7 +48,7 @@ def test_bad_second_file_causes_no_modifications(tmp_path):
     names = ["guardrails/cloud_generation.py", "guardrails/structured_claims.py",
              "tests/test_cloud_generation.py", "tests/test_step41_citation_format.py"]
     for name in names:
-        src = ROOT / name
+        src = historical(ROOT, name)
         if not src.is_file():
             continue
         dst = tmp_path / name
@@ -63,7 +68,7 @@ def test_prepare_preview_does_not_write_files(tmp_path):
     names = ["guardrails/cloud_generation.py", "guardrails/structured_claims.py",
              "tests/test_cloud_generation.py", "tests/test_step41_citation_format.py"]
     for name in names:
-        src = ROOT / name
+        src = historical(ROOT, name)
         if src.is_file():
             dst = tmp_path / name
             dst.parent.mkdir(parents=True, exist_ok=True)
